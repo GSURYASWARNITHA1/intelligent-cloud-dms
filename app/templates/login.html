@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sign In | Intelligent Cloud Document Management System</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css') }}" />
+</head>
+<body>
+  <div class="auth-page">
+    <aside class="auth-hero">
+      <div>
+        <div class="auth-brand">
+          <div class="auth-brand-icon">IC</div>
+          <div>
+            <div>Intelligent Cloud DMS</div>
+            <div style="font-size: 0.82rem; color: #cbd5e1; font-weight: 500;">
+              Cloud Storage &bull; PyMuPDF &bull; Gemini AI &bull; pgvector
+            </div>
+          </div>
+        </div>
+
+        <h1 style="margin-top: 42px; font-size: 2.1rem; line-height: 1.2;">
+          Organize, analyze, and search your PDF documents in the cloud.
+        </h1>
+        <p style="margin-top: 14px; font-size: 1rem;">
+          Built on Supabase Private Storage, PostgreSQL Row Level Security, and Google Gemini AI.
+        </p>
+
+        <ul class="auth-feature-list">
+          <li>
+            <strong>Private Cloud Document Vault</strong>
+            Encrypted cloud storage with user-isolated Row Level Security across devices.
+          </li>
+          <li>
+            <strong>Automatic AI Categorization &amp; Summaries</strong>
+            Extracts PDF content and generates instant categories and concise summaries.
+          </li>
+          <li>
+            <strong>Full-Text &amp; Semantic Search</strong>
+            Search inside PDF contents by exact phrase or natural-language questions.
+          </li>
+          <li>
+            <strong>Version Backup &amp; Recycle Bin Recovery</strong>
+            Automatic cloud backup copies, version restore, and configurable retention recovery.
+          </li>
+        </ul>
+      </div>
+
+      <p style="font-size: 0.84rem; color: #cbd5e1;">
+        Final-Year Cloud Computing &amp; AI Engineering Project
+      </p>
+    </aside>
+
+    <main class="auth-form-panel">
+      <div class="auth-card">
+        <h2>Welcome back</h2>
+        <p class="auth-subtitle">Sign in to access your private cloud document workspace.</p>
+
+        {% if not supabase_configured %}
+        <div class="alert alert-warning">
+          <strong>Configuration Required:</strong> Supabase credentials are not set in <code>.env</code> yet.
+          Configure <code>SUPABASE_URL</code> and <code>SUPABASE_ANON_KEY</code> to enable cloud sign-in.
+        </div>
+        {% endif %}
+
+        <div id="auth-alert" class="alert hidden" role="alert"></div>
+
+        <form id="login-form">
+          <div class="form-group">
+            <label for="login-email">Email Address</label>
+            <input
+              id="login-email"
+              name="email"
+              type="email"
+              required
+              autocomplete="email"
+              placeholder="student@university.edu"
+            />
+          </div>
+
+          <div class="form-group">
+            <label for="login-password">Password</label>
+            <input
+              id="login-password"
+              name="password"
+              type="password"
+              required
+              autocomplete="current-password"
+              placeholder="Enter your password"
+            />
+          </div>
+
+          <button id="login-submit-btn" type="submit" class="btn btn-primary btn-lg" style="width: 100%;">
+            Sign In to Cloud Vault
+          </button>
+        </form>
+
+        <p style="margin-top: 22px; text-align: center; font-size: 0.92rem;">
+          New to Intelligent Cloud DMS?
+          <a href="{{ url_for('pages.register_page') }}">Create an account</a>
+        </p>
+      </div>
+    </main>
+  </div>
+
+  <script src="{{ url_for('static', filename='js/api.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/auth.js') }}"></script>
+</body>
+</html>

@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Create Account | Intelligent Cloud Document Management System</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css') }}" />
+</head>
+<body>
+  <div class="auth-page">
+    <aside class="auth-hero">
+      <div>
+        <div class="auth-brand">
+          <div class="auth-brand-icon">IC</div>
+          <div>
+            <div>Intelligent Cloud DMS</div>
+            <div style="font-size: 0.82rem; color: #cbd5e1; font-weight: 500;">
+              Cloud Storage &bull; PyMuPDF &bull; Gemini AI &bull; pgvector
+            </div>
+          </div>
+        </div>
+
+        <h1 style="margin-top: 42px; font-size: 2.1rem; line-height: 1.2;">
+          Your personal intelligent document vault, accessible anywhere.
+        </h1>
+        <p style="margin-top: 14px; font-size: 1rem;">
+          Every user receives isolated cloud storage, automatic version backups, and AI-powered search.
+        </p>
+
+        <ul class="auth-feature-list">
+          <li>
+            <strong>Strict Multi-User Isolation</strong>
+            PostgreSQL Row Level Security ensures only you can view or manage your documents.
+          </li>
+          <li>
+            <strong>Zero-Effort Organization</strong>
+            Automatically classifies certificates, resumes, invoices, bank statements, and papers.
+          </li>
+        </ul>
+      </div>
+
+      <p style="font-size: 0.84rem; color: #cbd5e1;">
+        Final-Year Cloud Computing &amp; AI Engineering Project
+      </p>
+    </aside>
+
+    <main class="auth-form-panel">
+      <div class="auth-card">
+        <h2>Create your account</h2>
+        <p class="auth-subtitle">Register with Supabase Auth to start storing and analyzing PDFs.</p>
+
+        {% if not supabase_configured %}
+        <div class="alert alert-warning">
+          <strong>Configuration Required:</strong> Set <code>SUPABASE_URL</code> and
+          <code>SUPABASE_ANON_KEY</code> in <code>.env</code> before registering users.
+        </div>
+        {% endif %}
+
+        <div id="auth-alert" class="alert hidden" role="alert"></div>
+
+        <form id="register-form">
+          <div class="form-group">
+            <label for="register-name">Full Name</label>
+            <input
+              id="register-name"
+              name="full_name"
+              type="text"
+              required
+              autocomplete="name"
+              placeholder="e.g. Aarav Sharma"
+            />
+          </div>
+
+          <div class="form-group">
+            <label for="register-email">Email Address</label>
+            <input
+              id="register-email"
+              name="email"
+              type="email"
+              required
+              autocomplete="email"
+              placeholder="student@university.edu"
+            />
+          </div>
+
+          <div class="form-group">
+            <label for="register-password">Password (min 6 characters)</label>
+            <input
+              id="register-password"
+              name="password"
+              type="password"
+              required
+              minlength="6"
+              autocomplete="new-password"
+              placeholder="Create a strong password"
+            />
+          </div>
+
+          <div class="form-group">
+            <label for="register-confirm">Confirm Password</label>
+            <input
+              id="register-confirm"
+              name="confirm_password"
+              type="password"
+              required
+              minlength="6"
+              autocomplete="new-password"
+              placeholder="Re-enter your password"
+            />
+          </div>
+
+          <button id="register-submit-btn" type="submit" class="btn btn-primary btn-lg" style="width: 100%;">
+            Create Cloud Account
+          </button>
+        </form>
+
+        <p style="margin-top: 22px; text-align: center; font-size: 0.92rem;">
+          Already have an account?
+          <a href="{{ url_for('pages.login_page') }}">Sign in</a>
+        </p>
+      </div>
+    </main>
+  </div>
+
+  <script src="{{ url_for('static', filename='js/api.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/auth.js') }}"></script>
+</body>
+</html>

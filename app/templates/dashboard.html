@@ -1,0 +1,473 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dashboard | Intelligent Cloud Document Management System</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css') }}" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Sidebar Navigation -->
+    <aside id="sidebar" class="sidebar" aria-label="Primary Navigation">
+      <div class="sidebar-header">
+        <div class="sidebar-logo">IC</div>
+        <div>
+          <div class="sidebar-title">Intelligent Cloud DMS</div>
+          <div class="sidebar-subtitle">Cloud Vault &amp; Gemini AI</div>
+        </div>
+      </div>
+
+      <nav class="sidebar-nav">
+        <div class="nav-group-label">Workspace</div>
+        <button type="button" class="nav-item active" data-section="dashboard">
+          <span>Main Dashboard</span>
+          <span class="nav-badge" id="nav-badge-total">0</span>
+        </button>
+        <button type="button" class="nav-item" data-section="upload">
+          <span>Upload Documents</span>
+        </button>
+        <button type="button" class="nav-item" data-section="documents">
+          <span>My Documents</span>
+        </button>
+        <button type="button" class="nav-item" data-section="categories">
+          <span>Document Categories</span>
+        </button>
+
+        <div class="nav-group-label">Intelligence &amp; Search</div>
+        <button type="button" class="nav-item" data-section="summaries">
+          <span>AI Summaries</span>
+        </button>
+        <button type="button" class="nav-item" data-section="search">
+          <span>Full-Text &amp; Semantic Search</span>
+        </button>
+
+        <div class="nav-group-label">Recovery &amp; Account</div>
+        <button type="button" class="nav-item" data-section="recycle-bin">
+          <span>Recycle Bin / Recovery</span>
+          <span class="nav-badge" id="nav-badge-recycle">0</span>
+        </button>
+        <button type="button" class="nav-item" data-section="settings">
+          <span>Profile &amp; Settings</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="sidebar-user-email" id="sidebar-user-email" title="{{ user_email }}">
+          {{ user_email or "Authenticated User" }}
+        </div>
+        <button type="button" id="logout-btn" class="btn btn-secondary btn-sm" style="width: 100%;">
+          Sign Out
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <div class="main-wrapper">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button type="button" id="mobile-menu-btn" class="mobile-menu-btn" aria-label="Toggle Menu">
+            Menu
+          </button>
+          <form id="topbar-search-form" class="topbar-search">
+            <input
+              id="topbar-search-input"
+              type="text"
+              placeholder="Search inside PDF contents (e.g. Cloud Computing)..."
+              aria-label="Search inside PDF contents"
+            />
+            <button type="submit" class="btn btn-secondary">Search</button>
+          </form>
+        </div>
+
+        <div class="topbar-actions">
+          <button type="button" id="topbar-upload-btn" class="btn btn-primary">
+            + Upload PDF
+          </button>
+        </div>
+      </header>
+
+      <main class="main-content">
+        {% if not gemini_configured %}
+        <div class="alert alert-warning">
+          <strong>Gemini AI Notice:</strong> <code>GEMINI_API_KEY</code> is not configured in <code>.env</code>.
+          Cloud storage &amp; full-text extraction work, while AI categorization, summarization, and semantic embeddings require a valid Gemini API key.
+        </div>
+        {% endif %}
+
+        <div id="global-toast" class="alert hidden" role="status"></div>
+
+        <!-- 1. MAIN DASHBOARD SECTION -->
+        <section id="section-dashboard" class="app-section">
+          <div class="section-header">
+            <div>
+              <h1>Cloud Document Overview</h1>
+              <p>Monitor cloud storage, AI-categorized documents, and recent activity.</p>
+            </div>
+            <button type="button" class="btn btn-primary btn-lg" id="dash-upload-cta">
+              + Upload New PDF
+            </button>
+          </div>
+
+          <div class="stats-grid">
+            <div class="stat-card">
+              <div class="stat-label">Total Active Documents</div>
+              <div class="stat-value" id="stat-total-docs">0</div>
+              <div class="stat-subtext">Stored in Supabase Private Cloud</div>
+            </div>
+
+            <div class="stat-card">
+              <div class="stat-label">Cloud Storage Usage</div>
+              <div class="stat-value" id="stat-storage-used">0 MB</div>
+              <div class="progress-track">
+                <div class="progress-fill" id="stat-storage-bar" style="width: 0%;"></div>
+              </div>
+              <div class="stat-subtext" id="stat-storage-quota">of 500 MB quota</div>
+            </div>
+
+            <div class="stat-card">
+              <div class="stat-label">Active Categories</div>
+              <div class="stat-value" id="stat-categories-active">0</div>
+              <div class="stat-subtext">AI-organized document groups</div>
+            </div>
+
+            <div class="stat-card">
+              <div class="stat-label">Recycle Bin &amp; Backups</div>
+              <div class="stat-value" id="stat-recycle-count">0</div>
+              <div class="stat-subtext">Recoverable deleted documents</div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <h2>Document Categories Summary</h2>
+              <button type="button" class="btn btn-secondary btn-sm" data-jump="categories">
+                Browse All Categories
+              </button>
+            </div>
+            <div id="dashboard-category-chips" class="categories-grid" style="margin-bottom: 0;"></div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>Recently Uploaded Documents</h2>
+                <p style="font-size: 0.86rem; color: var(--text-muted);">
+                  Hover over any document card to read its saved AI summary.
+                </p>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm" data-jump="documents">
+                View All Documents
+              </button>
+            </div>
+            <div id="recent-docs-grid" class="doc-grid"></div>
+          </div>
+        </section>
+
+        <!-- 2. UPLOAD DOCUMENTS SECTION -->
+        <section id="section-upload" class="app-section hidden">
+          <div class="section-header">
+            <div>
+              <h1>Upload PDF Documents</h1>
+              <p>Files are securely stored in Supabase Storage with automatic cloud backup, PyMuPDF text extraction, Gemini AI analysis, and pgvector embeddings.</p>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="form-group">
+              <label for="upload-target-doc">Upload Mode</label>
+              <select id="upload-target-doc">
+                <option value="">New Document (v1)</option>
+              </select>
+            </div>
+
+            <div id="upload-change-note-group" class="form-group hidden">
+              <label for="upload-change-note">Version Change Note</label>
+              <input
+                id="upload-change-note"
+                type="text"
+                placeholder="e.g. Updated semester marksheet or revised invoice"
+              />
+            </div>
+
+            <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Select or drop a PDF file">
+              <h3>Drag &amp; Drop your PDF file here</h3>
+              <p>or click to browse from your computer (PDF only, max {{ max_upload_mb }} MB)</p>
+              <input id="file-input" type="file" accept=".pdf,application/pdf" class="hidden" />
+              <div style="margin-top: 16px;">
+                <button type="button" id="browse-file-btn" class="btn btn-primary">
+                  Choose PDF File
+                </button>
+              </div>
+            </div>
+
+            <div id="upload-status-box" class="alert alert-info hidden" style="margin-top: 18px;"></div>
+          </div>
+        </section>
+
+        <!-- 3. MY DOCUMENTS SECTION -->
+        <section id="section-documents" class="app-section hidden">
+          <div class="section-header">
+            <div>
+              <h1>My Documents</h1>
+              <p>View, download, recategorize, manage versions, or inspect AI summaries. Hover over cards for instant AI summaries.</p>
+            </div>
+            <div style="display: flex; gap: 10px; flex-wrap: wrap; align-items: center;">
+              <select id="docs-filter-category" aria-label="Filter by category" style="width: auto; min-width: 210px;">
+                <option value="All">All Categories</option>
+                {% for cat in categories %}
+                <option value="{{ cat }}">{{ cat }}</option>
+                {% endfor %}
+              </select>
+              <select id="docs-sort-by" aria-label="Sort documents" style="width: auto; min-width: 170px;">
+                <option value="newest">Newest First</option>
+                <option value="oldest">Oldest First</option>
+                <option value="name">Name (A-Z)</option>
+                <option value="size">Largest Size</option>
+              </select>
+            </div>
+          </div>
+
+          <div id="my-docs-grid" class="doc-grid"></div>
+        </section>
+
+        <!-- 4. DOCUMENT CATEGORIES SECTION -->
+        <section id="section-categories" class="app-section hidden">
+          <div class="section-header">
+            <div>
+              <h1>Document Categories</h1>
+              <p>Automatically classified by Google Gemini AI. Click any category to inspect or correct document classifications.</p>
+            </div>
+          </div>
+
+          <div id="categories-cards-grid" class="categories-grid"></div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <h2 id="category-selected-heading">All Categories</h2>
+            </div>
+            <div id="category-docs-grid" class="doc-grid"></div>
+          </div>
+        </section>
+
+        <!-- 5. AI SUMMARY SECTION -->
+        <section id="section-summaries" class="app-section hidden">
+          <div class="section-header">
+            <div>
+              <h1>AI Document Summaries</h1>
+              <p>Saved Gemini AI summaries are stored in PostgreSQL and reused automatically without redundant API calls.</p>
+            </div>
+          </div>
+          <div id="summaries-list"></div>
+        </section>
+
+        <!-- 6. SEARCH SECTION (FULL-TEXT & SEMANTIC) -->
+        <section id="section-search" class="app-section hidden">
+          <div class="section-header">
+            <div>
+              <h1>Intelligent Document Search</h1>
+              <p>Search inside actual PDF text content or ask natural-language questions powered by pgvector &amp; Gemini embeddings.</p>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="search-tabs" role="tablist">
+              <button type="button" class="search-tab active" data-search-mode="fulltext">
+                Full-Text PDF Content Search
+              </button>
+              <button type="button" class="search-tab" data-search-mode="semantic">
+                AI Semantic Search (Natural Language)
+              </button>
+            </div>
+
+            <form id="search-form" style="display: flex; gap: 10px; flex-wrap: wrap;">
+              <input
+                id="search-query-input"
+                type="text"
+                style="flex: 1; min-width: 250px;"
+                placeholder="Enter exact words or phrase inside your PDFs (e.g. Cloud Computing)..."
+                aria-label="Search query"
+              />
+              <select id="search-category-filter" style="width: auto; min-width: 200px;">
+                <option value="All">All Categories</option>
+                {% for cat in categories %}
+                <option value="{{ cat }}">{{ cat }}</option>
+                {% endfor %}
+              </select>
+              <button type="submit" id="search-submit-btn" class="btn btn-primary">
+                Run Search
+              </button>
+            </form>
+
+            <div id="semantic-examples" class="hidden" style="margin-top: 12px;">
+              <span style="font-size: 0.84rem; font-weight: 600; color: var(--text-muted);">
+                Try natural-language examples:
+              </span>
+              <div class="example-chips">
+                <button type="button" class="chip-btn" data-example="Find the document that contains my college fee payment information.">
+                  College fee payment information
+                </button>
+                <button type="button" class="chip-btn" data-example="Which document summarizes my academic qualifications and technical skills?">
+                  Academic qualifications &amp; skills
+                </button>
+                <button type="button" class="chip-btn" data-example="Show research papers or notes discussing cloud computing architecture.">
+                  Cloud computing architecture research
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div id="search-results-container"></div>
+        </section>
+
+        <!-- 7. RECYCLE BIN / RECOVERY SECTION -->
+        <section id="section-recycle-bin" class="app-section hidden">
+          <div class="section-header">
+            <div>
+              <h1>Recycle Bin &amp; Cloud Recovery</h1>
+              <p>Deleted documents remain recoverable along with their cloud backups until your retention policy expires.</p>
+            </div>
+            <button type="button" id="purge-expired-btn" class="btn btn-danger-outline">
+              Purge Expired Items Now
+            </button>
+          </div>
+
+          <div class="panel">
+            <div id="recycle-bin-list"></div>
+          </div>
+        </section>
+
+        <!-- 8. USER PROFILE & SETTINGS SECTION -->
+        <section id="section-settings" class="app-section hidden">
+          <div class="section-header">
+            <div>
+              <h1>User Profile &amp; Cloud Settings</h1>
+              <p>Manage account details, backup retention policy, storage quota, and password security.</p>
+            </div>
+          </div>
+
+          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 20px;">
+            <div class="panel">
+              <h2 style="margin-bottom: 14px;">Profile &amp; Backup Retention</h2>
+              <form id="settings-form">
+                <div class="form-group">
+                  <label for="settings-email">Account Email</label>
+                  <input id="settings-email" type="email" disabled />
+                </div>
+
+                <div class="form-group">
+                  <label for="settings-full-name">Full Name</label>
+                  <input id="settings-full-name" type="text" placeholder="Enter your full name" />
+                </div>
+
+                <div class="form-group">
+                  <label for="settings-retention-days">Recycle Bin Retention Policy (Days)</label>
+                  <input id="settings-retention-days" type="number" min="1" max="365" value="30" />
+                </div>
+
+                <div class="form-group" style="display: flex; align-items: center; gap: 10px;">
+                  <input id="settings-auto-backup" type="checkbox" style="width: auto;" checked />
+                  <label for="settings-auto-backup" style="margin: 0;">
+                    Maintain immutable cloud backup copy in Supabase Storage on every upload/version
+                  </label>
+                </div>
+
+                <button type="submit" class="btn btn-primary">Save Settings</button>
+              </form>
+            </div>
+
+            <div class="panel">
+              <h2 style="margin-bottom: 14px;">Storage Usage &amp; Security</h2>
+              <div id="settings-storage-summary" style="margin-bottom: 22px;"></div>
+
+              <hr style="border: none; border-top: 1px solid var(--border-light); margin: 18px 0;" />
+
+              <h3 style="margin-bottom: 12px; font-size: 1.05rem;">Update Password</h3>
+              <form id="password-form">
+                <div class="form-group">
+                  <label for="settings-new-password">New Password (min 6 characters)</label>
+                  <input id="settings-new-password" type="password" minlength="6" placeholder="Enter new password" />
+                </div>
+                <button type="submit" class="btn btn-secondary">Update Password</button>
+              </form>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- MODAL 1: Inline PDF Viewer -->
+  <div id="modal-pdf-viewer" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-xl">
+      <div class="modal-header">
+        <h3 id="pdf-modal-title">Document Preview</h3>
+        <div style="display: flex; gap: 8px;">
+          <a id="pdf-modal-download" href="#" class="btn btn-primary btn-sm">Download PDF</a>
+          <button type="button" class="btn btn-secondary btn-sm" data-close-modal="modal-pdf-viewer">Close</button>
+        </div>
+      </div>
+      <div class="modal-body" style="padding: 12px;">
+        <iframe id="pdf-modal-frame" class="pdf-frame" title="PDF Document Viewer"></iframe>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 2: Complete AI Summary & Category Editor -->
+  <div id="modal-summary" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="summary-modal-title">AI Document Analysis</h3>
+        <button type="button" class="btn btn-secondary btn-sm" data-close-modal="modal-summary">Close</button>
+      </div>
+      <div class="modal-body">
+        <div class="badge-row" style="margin-bottom: 14px;" id="summary-modal-badges"></div>
+
+        <div style="margin-bottom: 18px;">
+          <h4 style="margin-bottom: 8px;">Complete AI Summary</h4>
+          <p id="summary-modal-text" style="background: var(--bg-subtle); border: 1px solid var(--border-light); padding: 14px; border-radius: 8px;"></p>
+        </div>
+
+        <div class="form-group">
+          <label for="summary-modal-category">Correct Document Category</label>
+          <div style="display: flex; gap: 10px;">
+            <select id="summary-modal-category">
+              {% for cat in categories %}
+              <option value="{{ cat }}">{{ cat }}</option>
+              {% endfor %}
+            </select>
+            <button type="button" id="summary-save-cat-btn" class="btn btn-primary">Save Category</button>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="summary-reanalyze-btn" class="btn btn-secondary">Re-analyze with Gemini</button>
+        <button type="button" class="btn btn-primary" data-close-modal="modal-summary">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 3: Document Versions & Cloud Backup Recovery -->
+  <div id="modal-versions" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="versions-modal-title">Version History &amp; Cloud Backups</h3>
+        <button type="button" class="btn btn-secondary btn-sm" data-close-modal="modal-versions">Close</button>
+      </div>
+      <div class="modal-body">
+        <div id="versions-table-container"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="versions-upload-new-btn" class="btn btn-primary">Upload New Version</button>
+        <button type="button" class="btn btn-secondary" data-close-modal="modal-versions">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    window.APP_CATEGORIES = {{ categories | tojson }};
+  </script>
+  <script src="{{ url_for('static', filename='js/api.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/dashboard.js') }}"></script>
+</body>
+</html>
