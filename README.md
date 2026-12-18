@@ -1,7 +1,6 @@
 # Intelligent Cloud Document Management System (IC-DMS)
 
 An AI-powered cloud document management platform built using **Python Flask, Supabase, PostgreSQL, and Google Gemini API**. It enables users to securely store, organize, search, summarize, and manage PDF documents through a centralized cloud-based application.
-
 ## Overview
 
 Managing multiple PDF documents can make it difficult to find specific information, organize files, and maintain backups.
@@ -10,6 +9,9 @@ The Intelligent Cloud Document Management System addresses this problem by combi
 
 Users can upload documents, automatically categorize them, generate summaries, search document contents, and access their files through an authenticated application.
 
+## LIVE DEMO:
+ https://intelligent-cloud-dms.onrender.com
+ 
 ## Key Features
 
 ### 1. User Authentication
