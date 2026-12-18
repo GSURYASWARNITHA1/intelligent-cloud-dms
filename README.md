@@ -1,29 +1,223 @@
-# Intelligent Cloud Document Management System
+# Intelligent Cloud Document Management System (IC-DMS)
 
-A full-stack Cloud Computing & AI Engineering project built with **Python Flask**, **Supabase (Auth, PostgreSQL, pgvector, Private Storage, RLS)**, **PyMuPDF**, and **Google Gemini API**.
+An AI-powered cloud document management platform built using **Python Flask, Supabase, PostgreSQL, and Google Gemini API**. It enables users to securely store, organize, search, summarize, and manage PDF documents through a centralized cloud-based application.
 
-## Features
+## Overview
 
-1. **User Authentication & Multi-User Isolation**: Supabase Auth + PostgreSQL Row Level Security (`auth.uid() = user_id`).
-2. **Private Cloud Storage**: Encrypted private Supabase Storage bucket (`documents`) with inline viewing, downloads, file size & upload date tracking.
-3. **Automatic AI Categorization**: PyMuPDF extracts PDF text and Gemini classifies documents into 7 categories with manual user override support.
-4. **Saved AI Summaries**: Concise Gemini summaries stored in PostgreSQL and displayed on card hover (never calling Gemini repeatedly on hover) and in the AI Summary section.
-5. **Full-Text PDF Content Search**: Searches inside extracted PDF text using PostgreSQL `tsvector` + phrase matching with highlighted snippets.
-6. **AI Semantic Search**: Chunks PDFs, generates 768-dimension Gemini embeddings, and queries PostgreSQL `pgvector` (`match_document_chunks`) for natural-language questions.
-7. **Cloud Backup, Versioning & Recycle Bin Recovery**: Maintains separate immutable cloud backup objects (`backups/`) with SHA-256 checksums, version restore, soft-delete Recycle Bin, and configurable retention policy.
+Managing multiple PDF documents can make it difficult to find specific information, organize files, and maintain backups.
 
-## Quick Setup
+The Intelligent Cloud Document Management System addresses this problem by combining cloud computing capabilities with AI-powered document processing.
 
-1. Create a virtual environment and install dependencies:
-   ```bash
-   python -m venv .venv
-   .venv\Scripts\activate
-   pip install -r requirements.txt
-   ```
-2. Create a Supabase project, open **SQL Editor**, and run `sql/supabase_schema.sql`.
-3. Copy `.env.example` to `.env` and enter your Supabase & Google Gemini credentials.
-4. Run locally:
-   ```bash
-   python run.py
-   ```
-5. Open `http://localhost:5000`.
+Users can upload documents, automatically categorize them, generate summaries, search document contents, and access their files through an authenticated application.
+
+## Key Features
+
+### 1. User Authentication
+- Secure user registration and login using Supabase Auth.
+- Multi-user document isolation.
+- PostgreSQL Row Level Security (RLS).
+
+### 2. Cloud Document Storage
+- Upload and store PDF documents in private Supabase Storage.
+- View and download stored documents.
+- Track file size and upload dates.
+
+### 3. AI-Powered Document Categorization
+- Extract PDF text using PyMuPDF.
+- Automatically classify documents into seven categories using Google Gemini.
+- Allow users to manually change document categories.
+
+### 4. Intelligent PDF Summarization
+- Generate concise summaries using Google Gemini.
+- Save summaries in PostgreSQL.
+- Retrieve previously generated summaries without repeatedly calling the AI model.
+
+### 5. Full-Text Search
+- Search for keywords and phrases inside PDF documents.
+- Use PostgreSQL `tsvector` and phrase matching.
+- Display relevant text snippets.
+
+### 6. AI Semantic Search
+- Generate document embeddings using Gemini.
+- Store 768-dimensional vectors using PostgreSQL pgvector.
+- Search documents using natural-language queries.
+- Retrieve semantically relevant document content.
+
+### 7. Cloud Backup and Recovery
+- Maintain separate cloud backup objects.
+- Generate SHA-256 checksums for backup verification.
+- Support document versioning and restoration.
+- Provide a Recycle Bin with soft-delete and recovery.
+- Configure backup retention policies.
+
+## Technology Stack
+
+| Component | Technology |
+|---|---|
+| Backend | Python, Flask |
+| Frontend | HTML, CSS, JavaScript |
+| Authentication | Supabase Auth |
+| Cloud Storage | Supabase Storage |
+| Database | PostgreSQL |
+| Database Security | Row Level Security (RLS) |
+| Vector Search | pgvector |
+| PDF Processing | PyMuPDF |
+| AI Integration | Google Gemini API |
+| Semantic Embeddings | Gemini Embeddings |
+
+## System Architecture
+
+```text
+             USER
+               |
+               v
+        Web Application
+               |
+               v
+          Flask Backend
+               |
+       +-------+--------+
+       |       |        |
+       v       v        v
+   Supabase  Gemini   PyMuPDF
+   Services   API     PDF Text
+       |       |      Extraction
+       |       |
+       v       v
+   PostgreSQL  AI Summary
+   + pgvector  Categorization
+       |
+       v
+  Supabase Cloud Storage
+       |
+       v
+  Document Access,
+  Backup and Recovery
+```
+
+## Project Structure
+
+```text
+intelligent-cloud-dms/
+│
+├── app/
+│   ├── routes/
+│   ├── services/
+│   ├── static/
+│   └── templates/
+│
+├── sql/
+│   └── supabase_schema.sql
+│
+├── tests/
+│
+├── .env.example
+├── .gitignore
+├── Procfile
+├── render.yaml
+├── requirements.txt
+├── run.py
+└── README.md
+```
+
+## Installation and Setup
+
+### Prerequisites
+
+- Python 3.10 or later
+- Git
+- Supabase account
+- Google Gemini API key
+
+### 1. Clone the Repository
+
+```bash
+git clone https://github.com/GSURYASWARNITHA1/intelligent-cloud-dms.git
+```
+
+```bash
+cd intelligent-cloud-dms
+```
+
+### 2. Create a Virtual Environment
+
+```bash
+python -m venv .venv
+```
+
+Activate it on Windows:
+
+```bash
+.venv\Scripts\activate
+```
+
+### 3. Install Dependencies
+
+```bash
+pip install -r requirements.txt
+```
+
+### 4. Configure Supabase
+
+1. Create a Supabase project.
+2. Open the SQL Editor.
+3. Execute `sql/supabase_schema.sql`.
+4. Configure the required database, authentication, storage bucket, and security policies.
+
+### 5. Configure Environment Variables
+
+Create a `.env` file in the project root using `.env.example` as the template.
+
+Add the required credentials:
+
+- Supabase Project URL
+- Supabase publishable key
+- Supabase secret key (backend only)
+- Google Gemini API key
+- Required Gemini model configuration
+
+**Important:** Never upload your `.env` file or API keys to GitHub.
+
+### 6. Run the Application
+
+```bash
+python run.py
+```
+
+Open your browser:
+
+```text
+http://localhost:5000
+```
+
+## Cloud Computing Implementation
+
+The project uses cloud computing for more than just file storage.
+
+- **Cloud Storage:** Stores original PDF documents and backup objects remotely.
+- **Cloud Database:** Maintains document metadata, extracted text, summaries, and embeddings.
+- **Cloud Authentication:** Manages user registration and login.
+- **Cloud Security:** Uses Row Level Security to isolate users' documents.
+- **Cloud Accessibility:** Allows authenticated users to access their documents from different devices.
+- **Cloud Integration:** Connects the Flask application with managed cloud services.
+
+Google Gemini adds AI capabilities for summarization, categorization, and semantic search, while Supabase provides the core cloud infrastructure.
+
+## Future Enhancements
+
+- Support for additional document formats.
+- Advanced document analytics.
+- Improved document organization and filtering.
+- Additional AI-powered document insights.
+
+## Author
+
+**Surya Swarnitha Gunupudi**
+
+
+
+---
+
+**Project:** Intelligent Cloud Document Management System  
+**Domain:** Cloud Computing and Artificial Intelligence  
+**Status:** Developed as an academic project.
