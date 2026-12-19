@@ -30,7 +30,7 @@ documents_bp = Blueprint("documents", __name__, url_prefix="/api/documents")
 _LIST_FIELDS = (
     "id, filename, file_size, mime_type, checksum_sha256, page_count, ocr_required, processing_status, "
     "processing_error, category, ai_predicted_category, category_manually_edited, "
-    "summary, current_version, is_deleted, deleted_at, purge_after, created_at, updated_at"
+    "summary, current_version, is_offline_selected, is_deleted, deleted_at, purge_after, created_at, updated_at"
 )
 
 
@@ -356,6 +356,52 @@ def update_category(doc_id: str):
     if not res.data:
         return jsonify({"error": "Document not found."}), 404
     return jsonify({"message": "Category updated.", "document": res.data[0]})
+
+
+@documents_bp.route("/<doc_id>/offline-selection", methods=["PATCH"])
+@login_required
+def update_offline_selection(doc_id: str):
+    """Persist cross-device offline document selection in Supabase PostgreSQL (RLS-isolated)."""
+    data = request.get_json(silent=True) or {}
+    if "selected" not in data or not isinstance(data["selected"], bool):
+        return jsonify({"error": "Request body must include boolean 'selected'."}), 400
+
+    selected = bool(data["selected"])
+    try:
+        res = (
+            g.supabase.table("documents")
+            .update({"is_offline_selected": selected})
+            .eq("id", doc_id)
+            .eq("user_id", g.user_id)
+            .eq("is_deleted", False)
+            .execute()
+        )
+    except Exception as exc:
+        msg = str(exc)
+        if "is_offline_selected" in msg or "42703" in msg:
+            return (
+                jsonify(
+                    {
+                        "error": (
+                            "Database column 'is_offline_selected' is missing. Run "
+                            "'ALTER TABLE public.documents ADD COLUMN IF NOT EXISTS "
+                            "is_offline_selected boolean NOT NULL DEFAULT false;' "
+                            "in your Supabase SQL Editor."
+                        )
+                    }
+                ),
+                503,
+            )
+        return jsonify({"error": f"Failed to sync offline selection: {msg}"}), 500
+
+    if not res.data:
+        return jsonify({"error": "Document not found or access denied."}), 404
+    return jsonify(
+        {
+            "message": "Offline selection synced across your devices.",
+            "document": res.data[0],
+        }
+    )
 
 
 @documents_bp.route("/<doc_id>/reanalyze", methods=["POST"])

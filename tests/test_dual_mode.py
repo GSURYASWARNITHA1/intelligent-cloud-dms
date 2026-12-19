@@ -187,3 +187,100 @@ def test_pwa_routes_and_sync_check_endpoint(monkeypatch):
         assert payload["updates_available"][0]["id"] == "doc-updated"
         assert payload["updates_available"][0]["cloud_version"] == 3
         assert payload["deleted_in_cloud"] == ["doc-deleted"]
+
+
+def test_offline_selection_sync_and_user_isolation(monkeypatch):
+    store = [
+        {
+            "id": "doc-1",
+            "user_id": "user-a",
+            "filename": "notes.pdf",
+            "is_deleted": False,
+            "is_offline_selected": False,
+        },
+        {
+            "id": "doc-2",
+            "user_id": "user-b",
+            "filename": "secret.pdf",
+            "is_deleted": False,
+            "is_offline_selected": False,
+        },
+    ]
+
+    class FakeTbl:
+        def __init__(self):
+            self._payload = None
+            self._filters = []
+
+        def update(self, payload):
+            self._payload = payload
+            return self
+
+        def eq(self, col, val):
+            self._filters.append((col, val))
+            return self
+
+        def execute(self):
+            updated = []
+            for row in store:
+                if all(row.get(c) == v for c, v in self._filters):
+                    row.update(self._payload)
+                    updated.append(dict(row))
+            return SimpleNamespace(data=updated)
+
+    fake_sb = SimpleNamespace(
+        table=lambda _n: FakeTbl(),
+        auth=SimpleNamespace(
+            get_user=lambda _t: SimpleNamespace(
+                user=SimpleNamespace(id="user-a", email="a@test.edu")
+            )
+        ),
+    )
+    monkeypatch.setattr("app.routes.helpers.get_anon_client", lambda _c: fake_sb)
+    monkeypatch.setattr("app.routes.helpers.get_user_client", lambda _c, _t: fake_sb)
+
+    cfg = AppConfig(
+        flask_secret_key="test-secret",
+        flask_env="testing",
+        port=5000,
+        supabase_url="https://example.supabase.co",
+        supabase_anon_key="anon-key",
+        supabase_service_role_key="",
+        supabase_storage_bucket="documents",
+        gemini_api_key="key",
+        gemini_model="gemini-2.5-flash",
+        gemini_embedding_model="gemini-embedding-001",
+        gemini_embedding_dim=768,
+        max_upload_size_bytes=25 * 1024 * 1024,
+        default_retention_days=30,
+        default_storage_quota_bytes=500 * 1024 * 1024,
+    )
+    app = create_app(cfg)
+    app.config["TESTING"] = True
+
+    with app.test_client() as client:
+        with client.session_transaction() as sess:
+            sess["access_token"] = "tok-a"
+            sess["user_id"] = "user-a"
+            sess["email"] = "a@test.edu"
+
+        # Invalid payload rejected
+        bad = client.patch("/api/documents/doc-1/offline-selection", json={"selected": "yes"})
+        assert bad.status_code == 400
+
+        # Device 1 (laptop) marks doc-1 offline
+        on_res = client.patch("/api/documents/doc-1/offline-selection", json={"selected": True})
+        assert on_res.status_code == 200
+        assert on_res.get_json()["document"]["is_offline_selected"] is True
+        assert store[0]["is_offline_selected"] is True
+
+        # Cannot modify another user's document (RLS + user_id filter)
+        iso_res = client.patch("/api/documents/doc-2/offline-selection", json={"selected": True})
+        assert iso_res.status_code == 404
+        assert store[1]["is_offline_selected"] is False
+
+        # Removing offline selection syncs false to Supabase
+        off_res = client.patch("/api/documents/doc-1/offline-selection", json={"selected": False})
+        assert off_res.status_code == 200
+        assert off_res.get_json()["document"]["is_offline_selected"] is False
+        assert store[0]["is_offline_selected"] is False

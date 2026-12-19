@@ -1,6 +1,6 @@
 /* IC-DMS Service Worker: App Shell Caching ONLY (Never caches private documents or /api/*) */
 
-const CACHE_VERSION = "ic-dms-shell-v3";
+const CACHE_VERSION = "ic-dms-shell-v4";
 const SHELL_ASSETS = [
   "/",
   "/offline",

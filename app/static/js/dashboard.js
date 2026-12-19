@@ -246,6 +246,9 @@ document.addEventListener("DOMContentLoaded", () => {
   function getOfflineStatusBadge(doc) {
     const cached = state.offlineMap.get(doc.id);
     if (!cached) {
+      if (doc.is_offline_selected) {
+        return '<span class="badge badge-update">Selected for Offline, Download Required</span>';
+      }
       return '<span class="badge badge-cloud-only">Cloud Only</span>';
     }
     if (cached.sync_status === "update_available") {
@@ -254,7 +257,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (cached.sync_status === "sync_pending") {
       return '<span class="badge badge-sync-pending">Sync Pending</span>';
     }
-    return '<span class="badge badge-offline">Available Offline</span>';
+    return '<span class="badge badge-offline">Available Offline on This Device</span>';
   }
 
   function getFileExtensionLabel(filename) {
@@ -283,9 +286,16 @@ document.addEventListener("DOMContentLoaded", () => {
     )}</span>`;
     const cached = state.offlineMap.get(doc.id);
     const offlineActionBtn = !cached
-      ? `<button type="button" class="btn btn-secondary btn-sm" data-action="cache-offline" data-id="${escapeHtml(
-          doc.id
-        )}">Make Available Offline</button>`
+      ? doc.is_offline_selected
+        ? `<button type="button" class="btn btn-primary btn-sm" data-action="cache-offline" data-id="${escapeHtml(
+            doc.id
+          )}">Download for Offline</button>
+           <button type="button" class="btn btn-secondary btn-sm" data-action="remove-offline" data-id="${escapeHtml(
+             doc.id
+           )}">Remove Offline</button>`
+        : `<button type="button" class="btn btn-secondary btn-sm" data-action="cache-offline" data-id="${escapeHtml(
+            doc.id
+          )}">Make Available Offline</button>`
       : cached.sync_status === "update_available"
       ? `<button type="button" class="btn btn-primary btn-sm" data-action="cache-offline" data-id="${escapeHtml(
           doc.id
@@ -384,10 +394,12 @@ document.addEventListener("DOMContentLoaded", () => {
       state.stats = data.stats || state.stats;
 
       renderDashboardStats();
+      await refreshOfflineVaultState();
       renderRecentDocuments();
       renderMyDocuments();
       renderCategoriesSection();
       renderSummariesSection();
+      renderOfflineSection();
       populateUploadTargetOptions();
 
       // Poll any documents currently pending or processing
@@ -1084,6 +1096,27 @@ document.addEventListener("DOMContentLoaded", () => {
   // Offline Vault, Storage Manager & Cloud Sync Functions
   // ============================================================================
 
+  function getRemoteOnlyOfflineSelections() {
+    return (state.documents || []).filter(
+      (doc) => doc.is_offline_selected && !state.offlineMap.has(doc.id)
+    );
+  }
+
+  async function syncOfflineSelectionToCloud(docId, selected) {
+    if (!navigator.onLine) return false;
+    try {
+      await ApiClient.patch(`/api/documents/${encodeURIComponent(docId)}/offline-selection`, {
+        selected: Boolean(selected),
+      });
+      const localRef = state.documents.find((d) => d.id === docId);
+      if (localRef) localRef.is_offline_selected = Boolean(selected);
+      return true;
+    } catch (err) {
+      showToast(`Local copy updated, but cloud sync failed: ${err.message}`, "warning");
+      return false;
+    }
+  }
+
   async function refreshOfflineVaultState() {
     if (!window.OfflineVault || !state.userId) return;
     try {
@@ -1093,7 +1126,8 @@ document.addEventListener("DOMContentLoaded", () => {
       state.offlineMap = new Map(state.offlineDocs.map((d) => [d.doc_id, d]));
 
       const badge = document.getElementById("nav-badge-offline");
-      if (badge) badge.textContent = String(usage.count || 0);
+      const remoteCount = getRemoteOnlyOfflineSelections().length;
+      if (badge) badge.textContent = String((usage.count || 0) + remoteCount);
     } catch (_err) {
       // Ignore IndexedDB unavailable error gracefully
     }
@@ -1159,13 +1193,17 @@ document.addEventListener("DOMContentLoaded", () => {
         { ...doc, checksum_sha256: checksum, current_version: version },
         blob
       );
+      await syncOfflineSelectionToCloud(docId, true);
 
       await refreshOfflineVaultState();
       renderRecentDocuments();
       renderMyDocuments();
       renderCategoriesSection();
       renderOfflineSection();
-      showToast(`"${doc.filename}" is now Available Offline (${formatBytes(blob.size)}).`, "success");
+      showToast(
+        `"${doc.filename}" is now Available Offline on This Device (${formatBytes(blob.size)}) and synced across your devices.`,
+        "success"
+      );
     } catch (err) {
       showToast(err.message, "error");
     } finally {
@@ -1187,12 +1225,16 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     try {
       await window.OfflineVault.removeDocument(state.userId, docId);
+      await syncOfflineSelectionToCloud(docId, false);
       await refreshOfflineVaultState();
       renderRecentDocuments();
       renderMyDocuments();
       renderCategoriesSection();
       renderOfflineSection();
-      showToast("Offline copy removed. Your original cloud document remains safe in Supabase.", "info");
+      showToast(
+        "Offline copy removed and selection synced across your devices. Your original cloud document remains safe in Supabase.",
+        "info"
+      );
     } catch (err) {
       showToast(err.message, "error");
     }
@@ -1320,11 +1362,67 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     const docs = state.offlineDocs || [];
+    const remoteSelected = getRemoteOnlyOfflineSelections();
+
     if (tableWrap) {
-      if (!docs.length) {
+      if (!docs.length && !remoteSelected.length) {
         tableWrap.innerHTML =
-          '<p style="color: var(--text-muted);">No documents are cached offline on this device yet. In Online Mode, click <strong>Make Available Offline</strong> on any document.</p>';
+          '<p style="color: var(--text-muted);">No documents are selected or cached offline yet. In Online Mode, click <strong>Make Available Offline</strong> on any document.</p>';
       } else {
+        const localRows = docs
+          .map((d) => {
+            const statusBadge =
+              d.sync_status === "update_available"
+                ? `<span class="badge badge-update">Update Available (v${Number(d.cloud_version || d.version)})</span>`
+                : d.sync_status === "sync_pending"
+                ? '<span class="badge badge-sync-pending">Sync Pending</span>'
+                : '<span class="badge badge-offline">Available Offline on This Device</span>';
+            const updateBtn =
+              d.sync_status === "update_available" && state.isOnline
+                ? `<button type="button" class="btn btn-primary btn-sm" data-off-update="${escapeHtml(d.doc_id)}">Update</button>`
+                : "";
+            return `
+              <tr>
+                <td><strong>${escapeHtml(d.filename)}</strong><br><small>Cached: ${escapeHtml(formatDate(d.cached_at))}</small></td>
+                <td>${escapeHtml(getFileExtensionLabel(d.filename))}</td>
+                <td>${escapeHtml(formatBytes(d.file_size))}</td>
+                <td>v${Number(d.version || 1)}</td>
+                <td>${statusBadge}</td>
+                <td>
+                  <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                    <button type="button" class="btn btn-primary btn-sm" data-off-open="${escapeHtml(d.doc_id)}">Open</button>
+                    ${updateBtn}
+                    <button type="button" class="btn btn-danger-outline btn-sm" data-off-remove="${escapeHtml(d.doc_id)}">Remove Offline</button>
+                  </div>
+                </td>
+              </tr>
+            `;
+          })
+          .join("");
+
+        const remoteRows = remoteSelected
+          .map((d) => {
+            const dlBtn = state.isOnline
+              ? `<button type="button" class="btn btn-primary btn-sm" data-off-download="${escapeHtml(d.id)}">Download for Offline</button>`
+              : `<button type="button" class="btn btn-secondary btn-sm" disabled>Internet Required</button>`;
+            return `
+              <tr>
+                <td><strong>${escapeHtml(d.filename)}</strong><br><small>Selected on another device</small></td>
+                <td>${escapeHtml(getFileExtensionLabel(d.filename))}</td>
+                <td>${escapeHtml(formatBytes(d.file_size))}</td>
+                <td>v${Number(d.current_version || 1)}</td>
+                <td><span class="badge badge-update">Selected for Offline, Download Required</span></td>
+                <td>
+                  <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                    ${dlBtn}
+                    <button type="button" class="btn btn-danger-outline btn-sm" data-off-remove="${escapeHtml(d.id)}">Remove Offline</button>
+                  </div>
+                </td>
+              </tr>
+            `;
+          })
+          .join("");
+
         tableWrap.innerHTML = `
           <table class="data-table">
             <thead>
@@ -1338,41 +1436,15 @@ document.addEventListener("DOMContentLoaded", () => {
               </tr>
             </thead>
             <tbody>
-              ${docs
-                .map((d) => {
-                  const statusBadge =
-                    d.sync_status === "update_available"
-                      ? `<span class="badge badge-update">Update Available (v${Number(d.cloud_version || d.version)})</span>`
-                      : d.sync_status === "sync_pending"
-                      ? '<span class="badge badge-sync-pending">Sync Pending</span>'
-                      : '<span class="badge badge-offline">Available Offline</span>';
-                  const updateBtn =
-                    d.sync_status === "update_available" && state.isOnline
-                      ? `<button type="button" class="btn btn-primary btn-sm" data-off-update="${escapeHtml(d.doc_id)}">Update</button>`
-                      : "";
-                  return `
-                    <tr>
-                      <td><strong>${escapeHtml(d.filename)}</strong><br><small>Cached: ${escapeHtml(formatDate(d.cached_at))}</small></td>
-                      <td>${escapeHtml(getFileExtensionLabel(d.filename))}</td>
-                      <td>${escapeHtml(formatBytes(d.file_size))}</td>
-                      <td>v${Number(d.version || 1)}</td>
-                      <td>${statusBadge}</td>
-                      <td>
-                        <div style="display: flex; gap: 6px; flex-wrap: wrap;">
-                          <button type="button" class="btn btn-primary btn-sm" data-off-open="${escapeHtml(d.doc_id)}">Open</button>
-                          ${updateBtn}
-                          <button type="button" class="btn btn-danger-outline btn-sm" data-off-remove="${escapeHtml(d.doc_id)}">Remove Offline</button>
-                        </div>
-                      </td>
-                    </tr>
-                  `;
-                })
-                .join("")}
+              ${localRows}${remoteRows}
             </tbody>
           </table>
         `;
         tableWrap.querySelectorAll("[data-off-open]").forEach((btn) => {
           btn.addEventListener("click", () => openOfflineDocumentModal(btn.dataset.offOpen));
+        });
+        tableWrap.querySelectorAll("[data-off-download]").forEach((btn) => {
+          btn.addEventListener("click", () => makeAvailableOffline(btn.dataset.offDownload, btn));
         });
         tableWrap.querySelectorAll("[data-off-remove]").forEach((btn) => {
           btn.addEventListener("click", () => removeOfflineCopy(btn.dataset.offRemove));
@@ -1384,20 +1456,20 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     if (grid) {
-      if (!docs.length) {
+      if (!docs.length && !remoteSelected.length) {
         grid.innerHTML = emptyStateHtml(
-          "No Offline Documents Cached",
+          "No Offline Documents Selected",
           "Switch to Online Mode and click 'Make Available Offline' on any document you want to read without internet."
         );
       } else {
-        grid.innerHTML = docs
+        const localCards = docs
           .map((d) => {
             const statusBadge =
               d.sync_status === "update_available"
                 ? '<span class="badge badge-update">Update Available</span>'
                 : d.sync_status === "sync_pending"
                 ? '<span class="badge badge-sync-pending">Sync Pending</span>'
-                : '<span class="badge badge-offline">Available Offline</span>';
+                : '<span class="badge badge-offline">Available Offline on This Device</span>';
             return `
               <article class="doc-card" data-doc-id="${escapeHtml(d.doc_id)}">
                 <div class="doc-card-top">
@@ -1425,6 +1497,39 @@ document.addEventListener("DOMContentLoaded", () => {
             `;
           })
           .join("");
+
+        const remoteCards = remoteSelected
+          .map((d) => {
+            const dlBtn = state.isOnline
+              ? `<button type="button" class="btn btn-primary btn-sm" data-action="cache-offline" data-id="${escapeHtml(d.id)}">Download for Offline</button>`
+              : `<button type="button" class="btn btn-secondary btn-sm" disabled>Requires Internet</button>`;
+            return `
+              <article class="doc-card" data-doc-id="${escapeHtml(d.id)}">
+                <div class="doc-card-top">
+                  <h3 class="doc-title">${escapeHtml(d.filename)}</h3>
+                </div>
+                <div class="badge-row">
+                  <span class="badge badge-update">Selected for Offline, Download Required</span>
+                  <span class="badge badge-category">${escapeHtml(d.category || "Other Documents")}</span>
+                  <span class="badge badge-cloud-only">${escapeHtml(getFileExtensionLabel(d.filename))}</span>
+                  <span class="badge badge-info">v${Number(d.current_version || 1)}</span>
+                </div>
+                <div class="doc-meta">
+                  <span>Size: ${escapeHtml(formatBytes(d.file_size))}</span>
+                  <span>Synced from your account</span>
+                </div>
+                <div class="doc-actions">
+                  ${dlBtn}
+                  <button type="button" class="btn btn-danger-outline btn-sm" data-action="remove-offline" data-id="${escapeHtml(d.id)}">
+                    Remove Offline
+                  </button>
+                </div>
+              </article>
+            `;
+          })
+          .join("");
+
+        grid.innerHTML = localCards + remoteCards;
         bindDocumentCardActions(grid);
       }
     }

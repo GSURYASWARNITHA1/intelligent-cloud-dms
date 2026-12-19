@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS public.documents (
         )
     ) STORED,
     current_version integer NOT NULL DEFAULT 1,
+    is_offline_selected boolean NOT NULL DEFAULT false,
     is_deleted boolean NOT NULL DEFAULT false,
     deleted_at timestamptz,
     purge_after timestamptz,
@@ -267,6 +268,10 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.documents TO authenticated;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.document_versions TO authenticated;
 GRANT SELECT, INSERT, DELETE ON TABLE public.document_chunks TO authenticated;
 GRANT EXECUTE ON FUNCTION public.match_document_chunks(vector, float, int) TO authenticated;
+
+-- 12. Migration for existing databases (Cross-Device Offline Selection Sync)
+ALTER TABLE public.documents
+    ADD COLUMN IF NOT EXISTS is_offline_selected boolean NOT NULL DEFAULT false;
 
 DROP POLICY IF EXISTS "storage_documents_select_own" ON storage.objects;
 CREATE POLICY "storage_documents_select_own" ON storage.objects
