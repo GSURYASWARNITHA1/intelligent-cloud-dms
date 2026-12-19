@@ -4,6 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Dashboard | Intelligent Cloud Document Management System</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <meta name="theme-color" content="#1d4ed8" />
   <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css') }}" />
 </head>
 <body>
@@ -29,6 +31,10 @@
         </button>
         <button type="button" class="nav-item" data-section="documents">
           <span>My Documents</span>
+        </button>
+        <button type="button" class="nav-item" data-section="offline">
+          <span>Offline Documents</span>
+          <span class="nav-badge" id="nav-badge-offline">0</span>
         </button>
         <button type="button" class="nav-item" data-section="categories">
           <span>Document Categories</span>
@@ -80,9 +86,21 @@
           </form>
         </div>
 
-        <div class="topbar-actions">
-          <button type="button" id="topbar-upload-btn" class="btn btn-primary">
-            + Upload PDF
+        <div class="topbar-actions" style="flex-wrap: wrap;">
+          <div class="mode-toggle" role="group" aria-label="Access Mode Switcher">
+            <button type="button" id="mode-btn-online" class="mode-toggle-btn active" data-mode="online">
+              ONLINE MODE
+            </button>
+            <button type="button" id="mode-btn-offline" class="mode-toggle-btn" data-mode="offline">
+              OFFLINE MODE
+            </button>
+          </div>
+          <span id="network-status-pill" class="network-pill online" title="Network Connectivity Status">
+            <span class="network-dot"></span>
+            <span id="network-status-text">Online</span>
+          </span>
+          <button type="button" id="topbar-upload-btn" class="btn btn-primary cloud-only-control">
+            + Upload Document
           </button>
         </div>
       </header>
@@ -94,6 +112,19 @@
           Cloud storage &amp; full-text extraction work, while AI categorization, summarization, and semantic embeddings require a valid Gemini API key.
         </div>
         {% endif %}
+
+        <div id="offline-mode-banner" class="offline-mode-banner hidden" role="status">
+          <div>
+            <strong>Offline Mode Active</strong>
+            <p>
+              Showing only documents previously cached on this device. Cloud-only documents and cloud actions
+              (upload, AI analysis, cloud search, Recycle Bin) require an internet connection.
+            </p>
+          </div>
+          <button type="button" id="switch-back-online-btn" class="btn btn-secondary btn-sm">
+            Try Online Mode
+          </button>
+        </div>
 
         <div id="global-toast" class="alert hidden" role="status"></div>
 
@@ -168,8 +199,8 @@
         <section id="section-upload" class="app-section hidden">
           <div class="section-header">
             <div>
-              <h1>Upload PDF Documents</h1>
-              <p>Files are securely stored in Supabase Storage with automatic cloud backup, PyMuPDF text extraction, Gemini AI analysis, and pgvector embeddings.</p>
+              <h1>Upload Documents</h1>
+              <p>Original files are securely stored in Supabase Storage with automatic cloud backup. PDF, TXT, DOCX, XLSX, and PPTX text is extracted for search &amp; Gemini AI analysis; images and XLS are stored in original format.</p>
             </div>
           </div>
 
@@ -190,18 +221,81 @@
               />
             </div>
 
-            <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Select or drop a PDF file">
-              <h3>Drag &amp; Drop your PDF file here</h3>
-              <p>or click to browse from your computer (PDF only, max {{ max_upload_mb }} MB)</p>
-              <input id="file-input" type="file" accept=".pdf,application/pdf" class="hidden" />
+            <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Select or drop a document file">
+              <h3>Drag &amp; Drop your document file here</h3>
+              <p>Supported: PDF, DOCX, XLSX, XLS, PPTX, JPG, PNG, TXT (max {{ max_upload_mb }} MB)</p>
+              <input id="file-input" type="file" accept="{{ allowed_extensions }}" class="hidden" />
               <div style="margin-top: 16px;">
                 <button type="button" id="browse-file-btn" class="btn btn-primary">
-                  Choose PDF File
+                  Choose Document File
                 </button>
               </div>
             </div>
 
             <div id="upload-status-box" class="alert alert-info hidden" style="margin-top: 18px;"></div>
+          </div>
+        </section>
+
+        <!-- 3B. OFFLINE DOCUMENTS & STORAGE MANAGER SECTION -->
+        <section id="section-offline" class="app-section hidden">
+          <div class="section-header">
+            <div>
+              <h1>Offline Documents</h1>
+              <p>Access documents previously cached privately on this device inside IndexedDB. Original cloud copies remain safely stored in Supabase.</p>
+            </div>
+            <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+              <button type="button" id="offline-sync-check-btn" class="btn btn-secondary">
+                Check for Cloud Updates
+              </button>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <h2>Offline Storage Manager</h2>
+              <span id="offline-storage-warning" class="badge badge-warning hidden">Storage Nearly Full</span>
+            </div>
+
+            <div class="stats-grid" style="margin-bottom: 14px;">
+              <div class="stat-card">
+                <div class="stat-label">Configured Offline Quota</div>
+                <div class="stat-value" id="offline-quota-total">{{ offline_quota_mb }} MB</div>
+                <div class="stat-subtext">Private per-user IndexedDB limit</div>
+              </div>
+              <div class="stat-card">
+                <div class="stat-label">Used Offline Storage</div>
+                <div class="stat-value" id="offline-quota-used">0 B</div>
+                <div class="progress-track">
+                  <div class="progress-fill" id="offline-quota-bar" style="width: 0%;"></div>
+                </div>
+                <div class="stat-subtext" id="offline-quota-percent">0% used</div>
+              </div>
+              <div class="stat-card">
+                <div class="stat-label">Remaining Space</div>
+                <div class="stat-value" id="offline-quota-remaining">{{ offline_quota_mb }} MB</div>
+                <div class="stat-subtext">Available for caching</div>
+              </div>
+              <div class="stat-card">
+                <div class="stat-label">Offline Documents</div>
+                <div class="stat-value" id="offline-doc-count">0</div>
+                <div class="stat-subtext">Isolated to your account</div>
+              </div>
+            </div>
+
+            <div id="offline-sync-banner" class="alert alert-warning hidden" role="status"></div>
+            <div id="offline-storage-table-wrap"></div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>Cached Documents on This Device</h2>
+                <p style="font-size: 0.86rem; color: var(--text-muted);">
+                  Cloud-only documents require an internet connection and are not loaded while offline.
+                </p>
+              </div>
+            </div>
+            <div id="offline-docs-grid" class="doc-grid"></div>
           </div>
         </section>
 
@@ -397,18 +491,27 @@
     </div>
   </div>
 
-  <!-- MODAL 1: Inline PDF Viewer -->
+  <!-- MODAL 1: Inline Document Viewer (PDF, Image, Text, or Original Download) -->
   <div id="modal-pdf-viewer" class="modal-backdrop hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-xl">
       <div class="modal-header">
         <h3 id="pdf-modal-title">Document Preview</h3>
         <div style="display: flex; gap: 8px;">
-          <a id="pdf-modal-download" href="#" class="btn btn-primary btn-sm">Download PDF</a>
+          <a id="pdf-modal-download" href="#" class="btn btn-primary btn-sm">Download Original</a>
           <button type="button" class="btn btn-secondary btn-sm" data-close-modal="modal-pdf-viewer">Close</button>
         </div>
       </div>
       <div class="modal-body" style="padding: 12px;">
-        <iframe id="pdf-modal-frame" class="pdf-frame" title="PDF Document Viewer"></iframe>
+        <iframe id="pdf-modal-frame" class="pdf-frame" title="Document Viewer"></iframe>
+        <img id="doc-modal-image" class="offline-image-preview hidden" alt="Document image preview" />
+        <pre id="doc-modal-text" class="offline-text-preview hidden"></pre>
+        <div id="doc-modal-fallback" class="panel hidden" style="text-align: center; padding: 36px 20px;">
+          <h3 style="margin-bottom: 8px;">Original Format Ready</h3>
+          <p id="doc-modal-fallback-desc" style="color: var(--text-muted); margin-bottom: 16px;">
+            This file format is preserved in its original format. Click below to open or save it with your device's app.
+          </p>
+          <a id="doc-modal-fallback-link" href="#" class="btn btn-primary">Open / Save Original File</a>
+        </div>
       </div>
     </div>
   </div>
@@ -466,8 +569,12 @@
 
   <script>
     window.APP_CATEGORIES = {{ categories | tojson }};
+    window.APP_USER_ID = {{ user_id | tojson }};
+    window.APP_OFFLINE_QUOTA_BYTES = {{ offline_quota_bytes | tojson }};
+    window.APP_ALLOWED_EXTENSIONS = {{ allowed_extensions | tojson }};
   </script>
   <script src="{{ url_for('static', filename='js/api.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/offline-db.js') }}"></script>
   <script src="{{ url_for('static', filename='js/dashboard.js') }}"></script>
 </body>
 </html>

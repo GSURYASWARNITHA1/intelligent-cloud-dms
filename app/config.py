@@ -22,6 +22,29 @@ DOCUMENT_CATEGORIES: list[str] = [
     "Other Documents",
 ]
 
+SUPPORTED_FILE_FORMATS: dict[str, tuple[str, str]] = {
+    ".pdf": ("application/pdf", "PDF Document"),
+    ".docx": (
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "Word Document",
+    ),
+    ".xlsx": (
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "Excel Spreadsheet",
+    ),
+    ".xls": ("application/vnd.ms-excel", "Excel Spreadsheet"),
+    ".pptx": (
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "PowerPoint Presentation",
+    ),
+    ".jpg": ("image/jpeg", "JPEG Image"),
+    ".jpeg": ("image/jpeg", "JPEG Image"),
+    ".png": ("image/png", "PNG Image"),
+    ".txt": ("text/plain", "Text Document"),
+}
+
+ALLOWED_EXTENSIONS: tuple[str, ...] = tuple(SUPPORTED_FILE_FORMATS.keys())
+
 
 def _clean_env(name: str, default: str = "") -> str:
     value = os.getenv(name, default).strip()
@@ -64,6 +87,7 @@ class AppConfig:
     max_upload_size_bytes: int
     default_retention_days: int
     default_storage_quota_bytes: int
+    default_offline_quota_bytes: int = 500 * 1024 * 1024
 
     @property
     def supabase_configured(self) -> bool:
@@ -93,6 +117,7 @@ def load_config() -> AppConfig:
 
     max_mb = int(_clean_env("MAX_UPLOAD_SIZE_MB", "25") or "25")
     quota_mb = int(_clean_env("DEFAULT_STORAGE_QUOTA_MB", "500") or "500")
+    offline_quota_mb = int(_clean_env("DEFAULT_OFFLINE_QUOTA_MB", "500") or "500")
     retention_days = int(_clean_env("DEFAULT_RETENTION_DAYS", "30") or "30")
     embedding_dim = int(_clean_env("GEMINI_EMBEDDING_DIM", "768") or "768")
 
@@ -118,4 +143,5 @@ def load_config() -> AppConfig:
         max_upload_size_bytes=max_mb * 1024 * 1024,
         default_retention_days=max(1, min(365, retention_days)),
         default_storage_quota_bytes=quota_mb * 1024 * 1024,
+        default_offline_quota_bytes=max(10, offline_quota_mb) * 1024 * 1024,
     )

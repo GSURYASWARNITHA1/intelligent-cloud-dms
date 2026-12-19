@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 from flask import Flask, jsonify, request
+from werkzeug.exceptions import HTTPException
 
 from app.config import AppConfig, load_config
 from app.routes.auth import auth_bp
@@ -47,5 +48,31 @@ def create_app(config: AppConfig | None = None) -> Flask:
         if request.path.startswith("/api/"):
             return jsonify({"error": "Requested API endpoint was not found."}), 404
         return "Page not found", 404
+
+    @app.errorhandler(HTTPException)
+    def handle_http_exception(error: HTTPException):
+        if request.path.startswith("/api/"):
+            return jsonify({"error": error.description or error.name}), error.code or 500
+        return error
+
+    @app.errorhandler(Exception)
+    def handle_unexpected_exception(error: Exception):
+        app.logger.exception("Unhandled exception on %s", request.path)
+        if request.path.startswith("/api/"):
+            message = str(error)
+            if "permission denied" in message.lower() or "42501" in message:
+                return (
+                    jsonify(
+                        {
+                            "error": (
+                                "Database permission error. Please run sql/supabase_schema.sql "
+                                "in your Supabase SQL Editor and verify RLS policies."
+                            )
+                        }
+                    ),
+                    403,
+                )
+            return jsonify({"error": f"Server error: {message}"}), 500
+        return "An unexpected server error occurred. Please try again.", 500
 
     return app

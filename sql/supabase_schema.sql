@@ -237,19 +237,36 @@ AS $$
     LIMIT match_count;
 $$;
 
--- 10. Private Storage Bucket & Storage RLS Policies
+-- 10. Private Storage Bucket & Storage RLS Policies (Multi-Format Support)
 INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 VALUES (
     'documents',
     'documents',
     false,
     26214400, -- 25 MB
-    ARRAY['application/pdf']
+    ARRAY[
+        'application/pdf',
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'application/vnd.ms-excel',
+        'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+        'image/jpeg',
+        'image/png',
+        'text/plain'
+    ]
 )
 ON CONFLICT (id) DO UPDATE
 SET public = false,
     file_size_limit = EXCLUDED.file_size_limit,
     allowed_mime_types = EXCLUDED.allowed_mime_types;
+
+-- 11. Explicit Table & Function Grants for Authenticated Role (RLS enforces row ownership)
+GRANT USAGE ON SCHEMA public TO authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.user_settings TO authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.documents TO authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.document_versions TO authenticated;
+GRANT SELECT, INSERT, DELETE ON TABLE public.document_chunks TO authenticated;
+GRANT EXECUTE ON FUNCTION public.match_document_chunks(vector, float, int) TO authenticated;
 
 DROP POLICY IF EXISTS "storage_documents_select_own" ON storage.objects;
 CREATE POLICY "storage_documents_select_own" ON storage.objects

@@ -20,15 +20,15 @@ from app.services.backup_service import (
     restore_document_version,
     sanitize_filename,
     soft_delete_document,
-    upload_pdf_with_backup,
+    upload_file_with_backup,
 )
 from app.services.document_pipeline import enqueue_document_processing
-from app.services.pdf_processor import PDFProcessingError, validate_pdf_bytes
+from app.services.file_validator import FileValidationError, get_mime_and_label, validate_uploaded_file
 
 documents_bp = Blueprint("documents", __name__, url_prefix="/api/documents")
 
 _LIST_FIELDS = (
-    "id, filename, file_size, page_count, ocr_required, processing_status, "
+    "id, filename, file_size, mime_type, checksum_sha256, page_count, ocr_required, processing_status, "
     "processing_error, category, ai_predicted_category, category_manually_edited, "
     "summary, current_version, is_deleted, deleted_at, purge_after, created_at, updated_at"
 )
@@ -92,8 +92,73 @@ def list_documents():
                 "storage_quota_bytes": int(
                     settings.get("storage_quota_bytes", config.default_storage_quota_bytes)
                 ),
+                "offline_quota_bytes": config.default_offline_quota_bytes,
                 "category_counts": category_counts,
             },
+        }
+    )
+
+
+@documents_bp.route("/sync-check", methods=["POST"])
+@login_required
+def sync_check():
+    """Compare locally cached offline documents against cloud versions and SHA-256 hashes."""
+    data = request.get_json(silent=True) or {}
+    cached_items = data.get("cached") or []
+    if not isinstance(cached_items, list):
+        return jsonify({"error": "Invalid cached document list."}), 400
+
+    res = (
+        g.supabase.table("documents")
+        .select("id, filename, file_size, mime_type, current_version, checksum_sha256, is_deleted, updated_at")
+        .eq("user_id", g.user_id)
+        .execute()
+    )
+    cloud_map = {row["id"]: row for row in (res.data or [])}
+
+    up_to_date: list[str] = []
+    updates_available: list[dict[str, Any]] = []
+    deleted_in_cloud: list[str] = []
+
+    for item in cached_items:
+        doc_id = str(item.get("id") or "")
+        if not doc_id:
+            continue
+        local_version = int(item.get("version") or 1)
+        local_checksum = (item.get("checksum_sha256") or "").strip()
+
+        cloud_doc = cloud_map.get(doc_id)
+        if not cloud_doc or cloud_doc.get("is_deleted"):
+            deleted_in_cloud.append(doc_id)
+            continue
+
+        cloud_version = int(cloud_doc.get("current_version") or 1)
+        cloud_checksum = (cloud_doc.get("checksum_sha256") or "").strip()
+
+        version_changed = cloud_version != local_version
+        hash_changed = bool(local_checksum and cloud_checksum and local_checksum != cloud_checksum)
+
+        if version_changed or hash_changed:
+            updates_available.append(
+                {
+                    "id": doc_id,
+                    "filename": cloud_doc.get("filename"),
+                    "local_version": local_version,
+                    "cloud_version": cloud_version,
+                    "cloud_checksum": cloud_checksum,
+                    "file_size": cloud_doc.get("file_size", 0),
+                    "mime_type": cloud_doc.get("mime_type", "application/pdf"),
+                    "updated_at": cloud_doc.get("updated_at"),
+                }
+            )
+        else:
+            up_to_date.append(doc_id)
+
+    return jsonify(
+        {
+            "up_to_date": up_to_date,
+            "updates_available": updates_available,
+            "deleted_in_cloud": deleted_in_cloud,
         }
     )
 
@@ -104,22 +169,23 @@ def upload_document():
     config = get_app_config()
     uploaded = request.files.get("file")
     if not uploaded or not uploaded.filename:
-        return jsonify({"error": "Please select a PDF file to upload."}), 400
+        return jsonify({"error": "Please select a document file to upload."}), 400
 
     original_filename = uploaded.filename.strip()
-    if not original_filename.lower().endswith(".pdf"):
-        return jsonify({"error": "Only PDF files (.pdf) are allowed."}), 400
-
-    pdf_bytes = uploaded.read()
+    file_bytes = uploaded.read()
     try:
-        validate_pdf_bytes(pdf_bytes, max_size_bytes=config.max_upload_size_bytes)
-    except PDFProcessingError as exc:
+        _ext, mime_type, _label = validate_uploaded_file(
+            original_filename,
+            file_bytes,
+            max_size_bytes=config.max_upload_size_bytes,
+        )
+    except FileValidationError as exc:
         return jsonify({"error": str(exc)}), 400
 
     settings = get_user_retention_settings(g.supabase, g.user_id, config)
     quota = int(settings.get("storage_quota_bytes", config.default_storage_quota_bytes))
     used = _compute_storage_used(g.supabase, g.user_id)
-    if used + len(pdf_bytes) > quota:
+    if used + len(file_bytes) > quota:
         return jsonify({"error": "Storage quota exceeded. Please delete unused files or empty Recycle Bin."}), 400
 
     doc_id = str(uuid.uuid4())
@@ -127,14 +193,15 @@ def upload_document():
     auto_backup = bool(settings.get("auto_backup", True))
 
     try:
-        primary_path, backup_path, checksum = upload_pdf_with_backup(
+        primary_path, backup_path, checksum = upload_file_with_backup(
             client=g.supabase,
             config=config,
             user_id=g.user_id,
             doc_id=doc_id,
             version_number=version_number,
             original_filename=original_filename,
-            pdf_bytes=pdf_bytes,
+            file_bytes=file_bytes,
+            mime_type=mime_type,
             auto_backup=auto_backup,
         )
     except BackupServiceError as exc:
@@ -145,8 +212,8 @@ def upload_document():
         "user_id": g.user_id,
         "filename": original_filename,
         "storage_path": primary_path,
-        "file_size": len(pdf_bytes),
-        "mime_type": "application/pdf",
+        "file_size": len(file_bytes),
+        "mime_type": mime_type,
         "checksum_sha256": checksum,
         "processing_status": "pending",
         "category": "Other Documents",
@@ -164,7 +231,7 @@ def upload_document():
         filename=original_filename,
         storage_path=primary_path,
         backup_storage_path=backup_path,
-        file_size=len(pdf_bytes),
+        file_size=len(file_bytes),
         checksum_sha256=checksum,
         change_note="Initial upload with cloud backup",
     )
@@ -176,10 +243,10 @@ def upload_document():
         document_id=doc_id,
         version_number=version_number,
         filename=original_filename,
-        pdf_bytes=pdf_bytes,
+        pdf_bytes=file_bytes,
     )
 
-    return jsonify({"message": "Document uploaded. AI analysis started.", "document": created_doc}), 201
+    return jsonify({"message": "Document uploaded. Processing started.", "document": created_doc}), 201
 
 
 @documents_bp.route("/<doc_id>", methods=["GET"])
@@ -237,7 +304,7 @@ def serve_document_file(doc_id: str):
 
     res = (
         g.supabase.table("documents")
-        .select("id, filename, storage_path")
+        .select("id, filename, storage_path, mime_type, checksum_sha256, current_version")
         .eq("id", doc_id)
         .eq("user_id", g.user_id)
         .limit(1)
@@ -255,12 +322,20 @@ def serve_document_file(doc_id: str):
         return jsonify({"error": f"Failed to retrieve file from cloud storage: {exc}"}), 500
 
     safe_name = sanitize_filename(doc["filename"])
-    return send_file(
+    mime_type, _label = get_mime_and_label(doc["filename"], doc.get("mime_type"))
+    response = send_file(
         BytesIO(file_bytes),
-        mimetype="application/pdf",
+        mimetype=mime_type,
         as_attachment=download,
         download_name=safe_name,
     )
+    response.headers["Cache-Control"] = "private, no-store, max-age=0"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    if doc.get("checksum_sha256"):
+        response.headers["X-Document-Checksum"] = str(doc["checksum_sha256"])
+    if doc.get("current_version"):
+        response.headers["X-Document-Version"] = str(doc["current_version"])
+    return response
 
 
 @documents_bp.route("/<doc_id>/category", methods=["PATCH"])
@@ -359,28 +434,32 @@ def upload_new_version(doc_id: str):
     uploaded = request.files.get("file")
     change_note = (request.form.get("change_note") or "Uploaded updated version").strip()
     if not uploaded or not uploaded.filename:
-        return jsonify({"error": "Please select a PDF file for the new version."}), 400
-    if not uploaded.filename.lower().endswith(".pdf"):
-        return jsonify({"error": "Only PDF files (.pdf) are allowed."}), 400
+        return jsonify({"error": "Please select a file for the new version."}), 400
 
-    pdf_bytes = uploaded.read()
+    new_filename = uploaded.filename.strip()
+    file_bytes = uploaded.read()
     try:
-        validate_pdf_bytes(pdf_bytes, max_size_bytes=config.max_upload_size_bytes)
-    except PDFProcessingError as exc:
+        _ext, mime_type, _label = validate_uploaded_file(
+            new_filename,
+            file_bytes,
+            max_size_bytes=config.max_upload_size_bytes,
+        )
+    except FileValidationError as exc:
         return jsonify({"error": str(exc)}), 400
 
     new_version = int(existing_doc.get("current_version", 1)) + 1
     settings = get_user_retention_settings(g.supabase, g.user_id, config)
 
     try:
-        primary_path, backup_path, checksum = upload_pdf_with_backup(
+        primary_path, backup_path, checksum = upload_file_with_backup(
             client=g.supabase,
             config=config,
             user_id=g.user_id,
             doc_id=doc_id,
             version_number=new_version,
-            original_filename=uploaded.filename.strip(),
-            pdf_bytes=pdf_bytes,
+            original_filename=new_filename,
+            file_bytes=file_bytes,
+            mime_type=mime_type,
             auto_backup=bool(settings.get("auto_backup", True)),
         )
     except BackupServiceError as exc:
@@ -390,9 +469,10 @@ def upload_new_version(doc_id: str):
         g.supabase.table("documents")
         .update(
             {
-                "filename": uploaded.filename.strip(),
+                "filename": new_filename,
                 "storage_path": primary_path,
-                "file_size": len(pdf_bytes),
+                "file_size": len(file_bytes),
+                "mime_type": mime_type,
                 "checksum_sha256": checksum,
                 "current_version": new_version,
                 "processing_status": "pending",
@@ -409,10 +489,10 @@ def upload_new_version(doc_id: str):
         document_id=doc_id,
         user_id=g.user_id,
         version_number=new_version,
-        filename=uploaded.filename.strip(),
+        filename=new_filename,
         storage_path=primary_path,
         backup_storage_path=backup_path,
-        file_size=len(pdf_bytes),
+        file_size=len(file_bytes),
         checksum_sha256=checksum,
         change_note=change_note,
     )
@@ -423,8 +503,8 @@ def upload_new_version(doc_id: str):
         user_id=g.user_id,
         document_id=doc_id,
         version_number=new_version,
-        filename=uploaded.filename.strip(),
-        pdf_bytes=pdf_bytes,
+        filename=new_filename,
+        pdf_bytes=file_bytes,
         preserve_manual_category=bool(existing_doc.get("category_manually_edited", False)),
     )
 

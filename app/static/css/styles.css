@@ -1054,6 +1054,160 @@ select option {
 }
 
 /* ============================================================================
+   Dual-Mode Online / Offline Switcher & Offline Storage Manager
+   ============================================================================ */
+
+.mode-toggle {
+  display: inline-flex;
+  align-items: center;
+  background-color: var(--bg-app);
+  border: 1.5px solid var(--border-strong);
+  border-radius: 999px;
+  padding: 3px;
+  gap: 2px;
+}
+
+.mode-toggle-btn {
+  padding: 6px 13px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.mode-toggle-btn.active {
+  background-color: var(--accent-primary);
+  color: var(--text-on-accent);
+}
+
+.mode-toggle-btn[data-mode="offline"].active {
+  background-color: #0f172a;
+  color: #f8fafc;
+}
+
+.network-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+
+.network-pill.online {
+  background-color: var(--success-bg);
+  color: var(--success-text);
+  border-color: var(--success-border);
+}
+
+.network-pill.offline {
+  background-color: var(--warning-bg);
+  color: var(--warning-text);
+  border-color: var(--warning-border);
+}
+
+.network-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background-color: currentColor;
+}
+
+.badge-offline {
+  background-color: #dcfce7;
+  color: #14532d;
+  border-color: #86efac;
+}
+
+.badge-cloud-only {
+  background-color: #f1f5f9;
+  color: #334155;
+  border-color: #cbd5e1;
+}
+
+.badge-update {
+  background-color: #fef3c7;
+  color: #78350f;
+  border-color: #fcd34d;
+}
+
+.badge-sync-pending {
+  background-color: #e0f2fe;
+  color: #0c4a6e;
+  border-color: #7dd3fc;
+}
+
+.offline-mode-banner {
+  background-color: #0f172a;
+  color: #f8fafc;
+  border: 1.5px solid #334155;
+  border-radius: var(--radius-md);
+  padding: 14px 18px;
+  margin-bottom: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.offline-mode-banner p {
+  color: #e2e8f0;
+  font-size: 0.9rem;
+}
+
+.offline-mode-banner strong {
+  color: #fcd34d;
+}
+
+.progress-fill.warn {
+  background-color: #d97706;
+}
+
+.progress-fill.danger {
+  background-color: var(--danger-solid);
+}
+
+.offline-text-preview {
+  background-color: var(--bg-subtle);
+  color: var(--text-primary);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  padding: 16px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.88rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 68vh;
+  overflow: auto;
+  margin: 0;
+}
+
+.offline-image-preview {
+  display: block;
+  max-width: 100%;
+  max-height: 70vh;
+  margin: 0 auto;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-light);
+}
+
+.offline-only-disabled {
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+/* ============================================================================
    Responsive Breakpoints
    ============================================================================ */
 

@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Offline | Intelligent Cloud DMS</title>
+  <link rel="stylesheet" href="/static/css/styles.css" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+</head>
+<body>
+  <main class="auth-form-panel" style="min-height: 100vh;">
+    <div class="auth-card" style="text-align: center; max-width: 520px;">
+      <div class="auth-brand-icon" style="margin: 0 auto 18px;">IC</div>
+      <h2>You are currently offline</h2>
+      <p class="auth-subtitle">
+        No internet connection was detected. If you previously signed in and cached documents
+        for offline access on this browser, open the dashboard to switch to Offline Mode.
+      </p>
+      <div style="display: flex; gap: 10px; justify-content: center; flex-wrap: wrap;">
+        <a href="/" class="btn btn-primary">Open Offline Vault</a>
+        <button type="button" class="btn btn-secondary" onclick="window.location.reload()">
+          Retry Connection
+        </button>
+      </div>
+    </div>
+  </main>
+</body>
+</html>

@@ -2,7 +2,19 @@
 
 document.addEventListener("DOMContentLoaded", () => {
   const state = {
+    userId: String(window.APP_USER_ID || ""),
+    accessMode: navigator.onLine ? "online" : "offline",
+    isOnline: navigator.onLine,
     documents: [],
+    offlineDocs: [],
+    offlineMap: new Map(), // docId -> offline metadata
+    offlineUsage: {
+      quotaBytes: Number(window.APP_OFFLINE_QUOTA_BYTES) || 500 * 1024 * 1024,
+      usedBytes: 0,
+      remainingBytes: Number(window.APP_OFFLINE_QUOTA_BYTES) || 500 * 1024 * 1024,
+      percentUsed: 0,
+      count: 0,
+    },
     recycleBin: [],
     stats: {
       total_documents: 0,
@@ -14,8 +26,98 @@ document.addEventListener("DOMContentLoaded", () => {
     selectedCategoryView: "All",
     searchMode: "fulltext",
     activeModalDocId: null,
+    activeObjectUrl: null,
     pollTimers: new Map(),
   };
+
+  const CLOUD_ONLY_SECTIONS = new Set(["upload", "recycle-bin", "search", "settings"]);
+
+  function revokeActiveObjectUrl() {
+    if (state.activeObjectUrl) {
+      URL.revokeObjectURL(state.activeObjectUrl);
+      state.activeObjectUrl = null;
+    }
+  }
+
+  function registerServiceWorker() {
+    if (!("serviceWorker" in navigator)) return;
+    navigator.serviceWorker
+      .register("/sw.js", { scope: "/" })
+      .then((reg) => {
+        if (navigator.onLine && reg.active) {
+          reg.active.postMessage({ type: "CACHE_DASHBOARD_SHELL" });
+        }
+        reg.addEventListener("updatefound", () => {
+          const worker = reg.installing;
+          if (!worker) return;
+          worker.addEventListener("statechange", () => {
+            if (worker.state === "installed" && navigator.serviceWorker.controller) {
+              worker.postMessage({ type: "SKIP_WAITING" });
+            }
+          });
+        });
+      })
+      .catch(() => {
+        // Service worker registration skipped (e.g. unsupported context)
+      });
+  }
+
+  function updateNetworkIndicator() {
+    const pill = document.getElementById("network-status-pill");
+    const text = document.getElementById("network-status-text");
+    if (!pill || !text) return;
+    pill.classList.toggle("online", state.isOnline);
+    pill.classList.toggle("offline", !state.isOnline);
+    text.textContent = state.isOnline ? "Online" : "Offline";
+  }
+
+  function applyAccessModeUI() {
+    const isOffline = state.accessMode === "offline";
+    document.getElementById("mode-btn-online")?.classList.toggle("active", !isOffline);
+    document.getElementById("mode-btn-offline")?.classList.toggle("active", isOffline);
+    document.getElementById("offline-mode-banner")?.classList.toggle("hidden", !isOffline);
+
+    // Disable cloud-only controls when in Offline Mode
+    document.querySelectorAll(".cloud-only-control").forEach((el) => {
+      el.classList.toggle("offline-only-disabled", isOffline);
+      if ("disabled" in el) el.disabled = isOffline;
+    });
+
+    navItems.forEach((btn) => {
+      const sec = btn.dataset.section;
+      if (CLOUD_ONLY_SECTIONS.has(sec)) {
+        btn.classList.toggle("offline-only-disabled", isOffline);
+      }
+    });
+
+    if (isOffline) {
+      renderOfflineSection();
+      switchSection("offline");
+    } else {
+      renderRecentDocuments();
+      renderMyDocuments();
+      renderCategoriesSection();
+    }
+  }
+
+  async function setAccessMode(mode) {
+    if (mode === "online" && !navigator.onLine) {
+      showToast("No internet connection detected. Staying in Offline Mode.", "warning");
+      state.accessMode = "offline";
+      applyAccessModeUI();
+      return;
+    }
+    state.accessMode = mode === "offline" ? "offline" : "online";
+    applyAccessModeUI();
+    if (state.accessMode === "online") {
+      switchSection("dashboard");
+      await loadDocuments();
+      await runSyncCheck(true);
+    } else {
+      await refreshOfflineVaultState();
+      renderOfflineSection();
+    }
+  }
 
   // DOM References
   const sidebar = document.getElementById("sidebar");
@@ -35,6 +137,10 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   function switchSection(sectionName) {
+    if (state.accessMode === "offline" && CLOUD_ONLY_SECTIONS.has(sectionName)) {
+      showToast("This feature requires internet access. Switch to Online Mode to use it.", "warning");
+      sectionName = "offline";
+    }
     sections.forEach((sec) => {
       sec.classList.toggle("hidden", sec.id !== `section-${sectionName}`);
     });
@@ -45,9 +151,35 @@ document.addEventListener("DOMContentLoaded", () => {
       sidebar.classList.remove("open");
     }
 
+    if (sectionName === "offline") {
+      refreshOfflineVaultState().then(renderOfflineSection);
+    }
     if (sectionName === "recycle-bin") loadRecycleBin();
     if (sectionName === "settings") loadSettings();
   }
+
+  document.getElementById("mode-btn-online")?.addEventListener("click", () => setAccessMode("online"));
+  document.getElementById("mode-btn-offline")?.addEventListener("click", () => setAccessMode("offline"));
+  document.getElementById("switch-back-online-btn")?.addEventListener("click", () => setAccessMode("online"));
+  document.getElementById("offline-sync-check-btn")?.addEventListener("click", () => runSyncCheck(false));
+
+  window.addEventListener("online", async () => {
+    state.isOnline = true;
+    updateNetworkIndicator();
+    showToast("Internet connection restored. Checking offline documents for cloud updates...", "success");
+    if (state.accessMode === "online") {
+      await loadDocuments();
+    }
+    await runSyncCheck(true);
+  });
+
+  window.addEventListener("offline", () => {
+    state.isOnline = false;
+    updateNetworkIndicator();
+    state.accessMode = "offline";
+    applyAccessModeUI();
+    showToast("You are offline. Switched to Offline Mode showing cached documents only.", "warning");
+  });
 
   // Navigation & Quick Jumps
   navItems.forEach((btn) => {
@@ -71,6 +203,10 @@ document.addEventListener("DOMContentLoaded", () => {
 
   document.getElementById("logout-btn")?.addEventListener("click", async () => {
     try {
+      if (window.OfflineVault && state.userId) {
+        await window.OfflineVault.clearUserVault(state.userId);
+        window.OfflineVault.clearActiveUserMarker();
+      }
       await ApiClient.post("/api/auth/logout");
     } finally {
       window.location.href = "/login";
@@ -85,6 +221,7 @@ document.addEventListener("DOMContentLoaded", () => {
         target.classList.add("hidden");
         if (target.id === "modal-pdf-viewer") {
           document.getElementById("pdf-modal-frame").src = "about:blank";
+          revokeActiveObjectUrl();
         }
       }
     });
@@ -105,6 +242,25 @@ document.addEventListener("DOMContentLoaded", () => {
     return '<span class="badge badge-info">Analyzing...</span>';
   }
 
+  function getOfflineStatusBadge(doc) {
+    const cached = state.offlineMap.get(doc.id);
+    if (!cached) {
+      return '<span class="badge badge-cloud-only">Cloud Only</span>';
+    }
+    if (cached.sync_status === "update_available") {
+      return '<span class="badge badge-update">Update Available</span>';
+    }
+    if (cached.sync_status === "sync_pending") {
+      return '<span class="badge badge-sync-pending">Sync Pending</span>';
+    }
+    return '<span class="badge badge-offline">Available Offline</span>';
+  }
+
+  function getFileExtensionLabel(filename) {
+    const idx = (filename || "").lastIndexOf(".");
+    return idx >= 0 ? filename.slice(idx + 1).toUpperCase() : "FILE";
+  }
+
   // Document Card Builder (Hover displays saved DB summary without calling Gemini)
   function renderDocumentCard(doc) {
     const summaryText =
@@ -113,7 +269,7 @@ document.addEventListener("DOMContentLoaded", () => {
         ? "Scanned PDF detected — no selectable text found. OCR is required before AI summarization."
         : doc.processing_status === "failed"
         ? doc.processing_error || "AI analysis encountered an error."
-        : "Processing PDF text and generating AI summary...");
+        : "Processing document text and generating summary...");
 
     const categoryBadge = `<span class="badge badge-category">${escapeHtml(
       doc.category || "Other Documents"
@@ -121,6 +277,24 @@ document.addEventListener("DOMContentLoaded", () => {
     const versionBadge = `<span class="badge badge-info">v${Number(
       doc.current_version || 1
     )}</span>`;
+    const formatBadge = `<span class="badge badge-cloud-only">${escapeHtml(
+      getFileExtensionLabel(doc.filename)
+    )}</span>`;
+    const cached = state.offlineMap.get(doc.id);
+    const offlineActionBtn = !cached
+      ? `<button type="button" class="btn btn-secondary btn-sm" data-action="cache-offline" data-id="${escapeHtml(
+          doc.id
+        )}">Make Available Offline</button>`
+      : cached.sync_status === "update_available"
+      ? `<button type="button" class="btn btn-primary btn-sm" data-action="cache-offline" data-id="${escapeHtml(
+          doc.id
+        )}">Update Offline Copy</button>
+         <button type="button" class="btn btn-secondary btn-sm" data-action="remove-offline" data-id="${escapeHtml(
+           doc.id
+         )}">Remove Offline</button>`
+      : `<button type="button" class="btn btn-secondary btn-sm" data-action="remove-offline" data-id="${escapeHtml(
+          doc.id
+        )}">Remove Offline</button>`;
 
     return `
       <article class="doc-card" data-doc-id="${escapeHtml(doc.id)}" tabindex="0">
@@ -136,6 +310,8 @@ document.addEventListener("DOMContentLoaded", () => {
         <div class="badge-row">
           ${categoryBadge}
           ${getStatusBadge(doc)}
+          ${getOfflineStatusBadge(doc)}
+          ${formatBadge}
           ${versionBadge}
         </div>
 
@@ -149,8 +325,9 @@ document.addEventListener("DOMContentLoaded", () => {
 
         <div class="doc-actions">
           <button type="button" class="btn btn-primary btn-sm" data-action="view" data-id="${escapeHtml(doc.id)}">
-            View PDF
+            View
           </button>
+          ${offlineActionBtn}
           <button type="button" class="btn btn-secondary btn-sm" data-action="summary" data-id="${escapeHtml(doc.id)}">
             AI Summary
           </button>
@@ -177,6 +354,9 @@ document.addEventListener("DOMContentLoaded", () => {
         if (action === "summary") openSummaryModal(docId);
         if (action === "versions") openVersionsModal(docId);
         if (action === "delete") await moveToRecycleBin(docId);
+        if (action === "cache-offline") await makeAvailableOffline(docId, btn);
+        if (action === "remove-offline") await removeOfflineCopy(docId);
+        if (action === "open-offline") await openOfflineDocumentModal(docId);
       });
     });
   }
@@ -476,8 +656,18 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   async function handleFileUpload(file) {
-    if (!file.name.toLowerCase().endsWith(".pdf")) {
-      uploadStatusBox.textContent = "Only PDF files (.pdf) are supported.";
+    const allowed = String(
+      window.APP_ALLOWED_EXTENSIONS || ".pdf,.docx,.xlsx,.xls,.pptx,.jpg,.jpeg,.png,.txt"
+    )
+      .split(",")
+      .map((s) => s.trim().toLowerCase());
+    const dotIdx = file.name.lastIndexOf(".");
+    const ext = dotIdx >= 0 ? file.name.slice(dotIdx).toLowerCase() : "";
+
+    if (!allowed.includes(ext)) {
+      uploadStatusBox.textContent = `Unsupported file type. Allowed: ${allowed
+        .map((e) => e.replace(".", "").toUpperCase())
+        .join(", ")}.`;
       uploadStatusBox.className = "alert alert-error";
       uploadStatusBox.classList.remove("hidden");
       return;
@@ -558,15 +748,429 @@ document.addEventListener("DOMContentLoaded", () => {
     state.pollTimers.set(docId, timer);
   }
 
-  // Modals: PDF Viewer, AI Summary, Versions
+  function showBlobInModal({ title, url, mimeType, filename, isOffline }) {
+    const modal = document.getElementById("modal-pdf-viewer");
+    const frame = document.getElementById("pdf-modal-frame");
+    const img = document.getElementById("doc-modal-image");
+    const textPre = document.getElementById("doc-modal-text");
+    const fallback = document.getElementById("doc-modal-fallback");
+    const fallbackLink = document.getElementById("doc-modal-fallback-link");
+    const fallbackDesc = document.getElementById("doc-modal-fallback-desc");
+    const dl = document.getElementById("pdf-modal-download");
+
+    document.getElementById("pdf-modal-title").textContent = isOffline
+      ? `${title} (Offline Copy)`
+      : title;
+    dl.href = isOffline ? url : `${url}?download=1`;
+    dl.download = filename || "document";
+
+    frame.classList.add("hidden");
+    img.classList.add("hidden");
+    textPre.classList.add("hidden");
+    fallback.classList.add("hidden");
+    frame.src = "about:blank";
+
+    const mime = String(mimeType || "").toLowerCase();
+    const ext = (filename || "").toLowerCase();
+
+    if (mime === "application/pdf" || ext.endsWith(".pdf")) {
+      frame.src = url;
+      frame.classList.remove("hidden");
+    } else if (mime.startsWith("image/") || /\.(jpg|jpeg|png)$/.test(ext)) {
+      img.src = url;
+      img.classList.remove("hidden");
+    } else if (mime.startsWith("text/") || ext.endsWith(".txt")) {
+      textPre.textContent = "Loading text preview...";
+      textPre.classList.remove("hidden");
+      fetch(url, { credentials: "same-origin" })
+        .then((r) => r.text())
+        .then((txt) => {
+          textPre.textContent = txt;
+        })
+        .catch(() => {
+          textPre.textContent = "Unable to preview text content.";
+        });
+    } else {
+      fallbackLink.href = dl.href;
+      fallbackLink.download = filename || "document";
+      fallbackDesc.textContent = isOffline
+        ? `"${filename}" is cached privately on this device in its original format (${getFileExtensionLabel(
+            filename
+          )}). Click below to open or save it.`
+        : `"${filename}" is stored in Supabase Cloud Storage in its original format (${getFileExtensionLabel(
+            filename
+          )}). Click below to download it.`;
+      fallback.classList.remove("hidden");
+    }
+
+    modal.classList.remove("hidden");
+  }
+
+  // Modals: Multi-Format Document Viewer, AI Summary, Versions
   function openPdfModal(docId) {
     const doc = state.documents.find((d) => d.id === docId);
-    document.getElementById("pdf-modal-title").textContent = doc ? doc.filename : "PDF Preview";
-    document.getElementById("pdf-modal-frame").src = `/api/documents/${encodeURIComponent(docId)}/file`;
-    document.getElementById("pdf-modal-download").href = `/api/documents/${encodeURIComponent(
-      docId
-    )}/file?download=1`;
-    document.getElementById("modal-pdf-viewer").classList.remove("hidden");
+    if (!doc) return;
+    if (state.accessMode === "offline") {
+      openOfflineDocumentModal(docId);
+      return;
+    }
+    revokeActiveObjectUrl();
+    showBlobInModal({
+      title: doc.filename,
+      url: `/api/documents/${encodeURIComponent(docId)}/file`,
+      mimeType: doc.mime_type || "",
+      filename: doc.filename,
+      isOffline: false,
+    });
+  }
+
+  // ============================================================================
+  // Offline Vault, Storage Manager & Cloud Sync Functions
+  // ============================================================================
+
+  async function refreshOfflineVaultState() {
+    if (!window.OfflineVault || !state.userId) return;
+    try {
+      const usage = await window.OfflineVault.getStorageUsage(state.userId);
+      state.offlineUsage = usage;
+      state.offlineDocs = usage.documents || [];
+      state.offlineMap = new Map(state.offlineDocs.map((d) => [d.doc_id, d]));
+
+      const badge = document.getElementById("nav-badge-offline");
+      if (badge) badge.textContent = String(usage.count || 0);
+    } catch (_err) {
+      // Ignore IndexedDB unavailable error gracefully
+    }
+  }
+
+  async function makeAvailableOffline(docId, triggerBtn = null) {
+    if (!window.OfflineVault || !state.userId) {
+      showToast("Offline vault is unavailable in this browser.", "error");
+      return;
+    }
+    if (!navigator.onLine) {
+      showToast("Cannot download cloud documents while offline.", "warning");
+      return;
+    }
+
+    const doc = state.documents.find((d) => d.id === docId);
+    if (!doc) {
+      showToast("Document metadata not found.", "error");
+      return;
+    }
+
+    const originalLabel = triggerBtn ? triggerBtn.textContent : "";
+    if (triggerBtn) {
+      triggerBtn.disabled = true;
+      triggerBtn.textContent = "Caching...";
+    }
+
+    try {
+      // Pre-check file size vs remaining offline quota before downloading full bytes
+      const usage = await window.OfflineVault.getStorageUsage(state.userId);
+      const existing = state.offlineMap.get(docId);
+      const reclaimed = existing ? Number(existing.file_size) || 0 : 0;
+      const fileSize = Number(doc.file_size) || 0;
+      if (usage.usedBytes - reclaimed + fileSize > usage.quotaBytes) {
+        throw new Error(
+          `Offline quota exceeded. "${doc.filename}" (${formatBytes(fileSize)}) ` +
+            `needs more space than the ${formatBytes(usage.remainingBytes + reclaimed)} remaining ` +
+            `of your ${formatBytes(usage.quotaBytes)} offline quota.`
+        );
+      }
+
+      const resp = await fetch(`/api/documents/${encodeURIComponent(docId)}/file`, {
+        credentials: "same-origin",
+        cache: "no-store",
+      });
+      if (!resp.ok) {
+        let msg = `Download failed (${resp.status})`;
+        try {
+          const errJson = await resp.json();
+          if (errJson.error) msg = errJson.error;
+        } catch (_e) {
+          // Non-JSON response
+        }
+        throw new Error(msg);
+      }
+
+      const blob = await resp.blob();
+      const checksum = resp.headers.get("X-Document-Checksum") || doc.checksum_sha256 || "";
+      const version = Number(resp.headers.get("X-Document-Version") || doc.current_version || 1);
+
+      await window.OfflineVault.saveDocument(
+        state.userId,
+        { ...doc, checksum_sha256: checksum, current_version: version },
+        blob
+      );
+
+      await refreshOfflineVaultState();
+      renderRecentDocuments();
+      renderMyDocuments();
+      renderCategoriesSection();
+      renderOfflineSection();
+      showToast(`"${doc.filename}" is now Available Offline (${formatBytes(blob.size)}).`, "success");
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      if (triggerBtn) {
+        triggerBtn.disabled = false;
+        triggerBtn.textContent = originalLabel;
+      }
+    }
+  }
+
+  async function removeOfflineCopy(docId) {
+    if (!window.OfflineVault || !state.userId) return;
+    if (
+      !window.confirm(
+        "Remove this document's offline copy from this device? The original document in Supabase Cloud Storage will NOT be deleted."
+      )
+    ) {
+      return;
+    }
+    try {
+      await window.OfflineVault.removeDocument(state.userId, docId);
+      await refreshOfflineVaultState();
+      renderRecentDocuments();
+      renderMyDocuments();
+      renderCategoriesSection();
+      renderOfflineSection();
+      showToast("Offline copy removed. Your original cloud document remains safe in Supabase.", "info");
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  }
+
+  async function openOfflineDocumentModal(docId) {
+    if (!window.OfflineVault || !state.userId) return;
+    try {
+      const record = await window.OfflineVault.getDocument(state.userId, docId);
+      if (!record || !record.blob) {
+        showToast("This document is Cloud Only and requires an internet connection to open.", "warning");
+        return;
+      }
+      revokeActiveObjectUrl();
+      const objectUrl = URL.createObjectURL(record.blob);
+      state.activeObjectUrl = objectUrl;
+      showBlobInModal({
+        title: record.filename,
+        url: objectUrl,
+        mimeType: record.mime_type || record.blob.type,
+        filename: record.filename,
+        isOffline: true,
+      });
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  }
+
+  async function runSyncCheck(silent = false) {
+    if (!window.OfflineVault || !state.userId) return;
+    if (!navigator.onLine) {
+      if (!silent) showToast("Cannot check cloud updates while offline.", "warning");
+      return;
+    }
+
+    await refreshOfflineVaultState();
+    const cachedList = state.offlineDocs.map((d) => ({
+      id: d.doc_id,
+      version: d.version,
+      checksum_sha256: d.checksum_sha256,
+    }));
+
+    const banner = document.getElementById("offline-sync-banner");
+    if (!cachedList.length) {
+      banner?.classList.add("hidden");
+      if (!silent) showToast("No offline documents cached yet to sync.", "info");
+      return;
+    }
+
+    try {
+      const res = await ApiClient.post("/api/documents/sync-check", { cached: cachedList });
+      const updates = res.updates_available || [];
+      const deleted = res.deleted_in_cloud || [];
+
+      for (const id of res.up_to_date || []) {
+        await window.OfflineVault.updateSyncStatus(state.userId, id, {
+          sync_status: "available_offline",
+        });
+      }
+      for (const u of updates) {
+        await window.OfflineVault.updateSyncStatus(state.userId, u.id, {
+          sync_status: "update_available",
+          cloud_version: u.cloud_version,
+          cloud_checksum: u.cloud_checksum,
+        });
+      }
+      for (const id of deleted) {
+        await window.OfflineVault.updateSyncStatus(state.userId, id, {
+          sync_status: "sync_pending",
+        });
+      }
+
+      await refreshOfflineVaultState();
+      renderRecentDocuments();
+      renderMyDocuments();
+      renderCategoriesSection();
+      renderOfflineSection();
+
+      if (updates.length > 0 || deleted.length > 0) {
+        const parts = [];
+        if (updates.length) parts.push(`${updates.length} cached document(s) have a newer cloud version available`);
+        if (deleted.length) parts.push(`${deleted.length} cached document(s) were removed/deleted in cloud`);
+        if (banner) {
+          banner.textContent = `${parts.join(". ")}. Review below to update or remove local copies (cloud copies are never overwritten silently).`;
+          banner.className = "alert alert-warning";
+          banner.classList.remove("hidden");
+        }
+        if (!silent) showToast(parts.join(". "), "warning");
+      } else {
+        banner?.classList.add("hidden");
+        if (!silent) showToast("All offline documents are up to date with Supabase Cloud.", "success");
+      }
+    } catch (err) {
+      if (!silent) showToast(err.message, "error");
+    }
+  }
+
+  function renderOfflineSection() {
+    const usage = state.offlineUsage;
+    const totalEl = document.getElementById("offline-quota-total");
+    const usedEl = document.getElementById("offline-quota-used");
+    const remEl = document.getElementById("offline-quota-remaining");
+    const pctEl = document.getElementById("offline-quota-percent");
+    const barEl = document.getElementById("offline-quota-bar");
+    const countEl = document.getElementById("offline-doc-count");
+    const warnEl = document.getElementById("offline-storage-warning");
+    const tableWrap = document.getElementById("offline-storage-table-wrap");
+    const grid = document.getElementById("offline-docs-grid");
+
+    if (totalEl) totalEl.textContent = formatBytes(usage.quotaBytes);
+    if (usedEl) usedEl.textContent = formatBytes(usage.usedBytes);
+    if (remEl) remEl.textContent = formatBytes(usage.remainingBytes);
+    if (pctEl) pctEl.textContent = `${usage.percentUsed}% used`;
+    if (countEl) countEl.textContent = String(usage.count);
+
+    if (barEl) {
+      barEl.style.width = `${usage.percentUsed}%`;
+      barEl.classList.toggle("warn", usage.percentUsed >= 80 && usage.percentUsed < 95);
+      barEl.classList.toggle("danger", usage.percentUsed >= 95);
+    }
+    if (warnEl) {
+      warnEl.classList.toggle("hidden", usage.percentUsed < 80);
+      warnEl.textContent = usage.percentUsed >= 95 ? "Offline Storage Critical" : "Storage Nearly Full";
+    }
+
+    const docs = state.offlineDocs || [];
+    if (tableWrap) {
+      if (!docs.length) {
+        tableWrap.innerHTML =
+          '<p style="color: var(--text-muted);">No documents are cached offline on this device yet. In Online Mode, click <strong>Make Available Offline</strong> on any document.</p>';
+      } else {
+        tableWrap.innerHTML = `
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Document</th>
+                <th>Type</th>
+                <th>Size</th>
+                <th>Version</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${docs
+                .map((d) => {
+                  const statusBadge =
+                    d.sync_status === "update_available"
+                      ? `<span class="badge badge-update">Update Available (v${Number(d.cloud_version || d.version)})</span>`
+                      : d.sync_status === "sync_pending"
+                      ? '<span class="badge badge-sync-pending">Sync Pending</span>'
+                      : '<span class="badge badge-offline">Available Offline</span>';
+                  const updateBtn =
+                    d.sync_status === "update_available" && state.isOnline
+                      ? `<button type="button" class="btn btn-primary btn-sm" data-off-update="${escapeHtml(d.doc_id)}">Update</button>`
+                      : "";
+                  return `
+                    <tr>
+                      <td><strong>${escapeHtml(d.filename)}</strong><br><small>Cached: ${escapeHtml(formatDate(d.cached_at))}</small></td>
+                      <td>${escapeHtml(getFileExtensionLabel(d.filename))}</td>
+                      <td>${escapeHtml(formatBytes(d.file_size))}</td>
+                      <td>v${Number(d.version || 1)}</td>
+                      <td>${statusBadge}</td>
+                      <td>
+                        <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                          <button type="button" class="btn btn-primary btn-sm" data-off-open="${escapeHtml(d.doc_id)}">Open</button>
+                          ${updateBtn}
+                          <button type="button" class="btn btn-danger-outline btn-sm" data-off-remove="${escapeHtml(d.doc_id)}">Remove Offline</button>
+                        </div>
+                      </td>
+                    </tr>
+                  `;
+                })
+                .join("")}
+            </tbody>
+          </table>
+        `;
+        tableWrap.querySelectorAll("[data-off-open]").forEach((btn) => {
+          btn.addEventListener("click", () => openOfflineDocumentModal(btn.dataset.offOpen));
+        });
+        tableWrap.querySelectorAll("[data-off-remove]").forEach((btn) => {
+          btn.addEventListener("click", () => removeOfflineCopy(btn.dataset.offRemove));
+        });
+        tableWrap.querySelectorAll("[data-off-update]").forEach((btn) => {
+          btn.addEventListener("click", () => makeAvailableOffline(btn.dataset.offUpdate, btn));
+        });
+      }
+    }
+
+    if (grid) {
+      if (!docs.length) {
+        grid.innerHTML = emptyStateHtml(
+          "No Offline Documents Cached",
+          "Switch to Online Mode and click 'Make Available Offline' on any document you want to read without internet."
+        );
+      } else {
+        grid.innerHTML = docs
+          .map((d) => {
+            const statusBadge =
+              d.sync_status === "update_available"
+                ? '<span class="badge badge-update">Update Available</span>'
+                : d.sync_status === "sync_pending"
+                ? '<span class="badge badge-sync-pending">Sync Pending</span>'
+                : '<span class="badge badge-offline">Available Offline</span>';
+            return `
+              <article class="doc-card" data-doc-id="${escapeHtml(d.doc_id)}">
+                <div class="doc-card-top">
+                  <h3 class="doc-title">${escapeHtml(d.filename)}</h3>
+                </div>
+                <div class="badge-row">
+                  ${statusBadge}
+                  <span class="badge badge-category">${escapeHtml(d.category || "Other Documents")}</span>
+                  <span class="badge badge-cloud-only">${escapeHtml(getFileExtensionLabel(d.filename))}</span>
+                  <span class="badge badge-info">v${Number(d.version || 1)}</span>
+                </div>
+                <div class="doc-meta">
+                  <span>Size: ${escapeHtml(formatBytes(d.file_size))}</span>
+                  <span>Cached: ${escapeHtml(formatDate(d.cached_at))}</span>
+                </div>
+                <div class="doc-actions">
+                  <button type="button" class="btn btn-primary btn-sm" data-action="open-offline" data-id="${escapeHtml(d.doc_id)}">
+                    Open Offline
+                  </button>
+                  <button type="button" class="btn btn-danger-outline btn-sm" data-action="remove-offline" data-id="${escapeHtml(d.doc_id)}">
+                    Remove Offline
+                  </button>
+                </div>
+              </article>
+            `;
+          })
+          .join("");
+        bindDocumentCardActions(grid);
+      }
+    }
   }
 
   function openSummaryModal(docId) {
@@ -1042,6 +1646,22 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 
-  // Initial Load
-  loadDocuments();
+  // Initial Load (Dual-Mode bootstrap)
+  (async function bootstrap() {
+    registerServiceWorker();
+    updateNetworkIndicator();
+    if (window.OfflineVault && state.userId) {
+      await window.OfflineVault.enforceAccountIsolation(state.userId);
+      await refreshOfflineVaultState();
+    }
+    if (navigator.onLine) {
+      state.accessMode = "online";
+      applyAccessModeUI();
+      await loadDocuments();
+      await runSyncCheck(true);
+    } else {
+      state.accessMode = "offline";
+      applyAccessModeUI();
+    }
+  })();
 });

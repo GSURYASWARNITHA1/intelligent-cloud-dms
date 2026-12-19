@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import os
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from supabase import Client
 
-from app.config import AppConfig
+from app.config import ALLOWED_EXTENSIONS, AppConfig
 from app.services.pdf_processor import compute_sha256
 
 
@@ -17,14 +18,20 @@ class BackupServiceError(Exception):
 
 
 def sanitize_filename(filename: str) -> str:
-    """Keep a readable, safe filename without path traversal or unsafe URL characters."""
+    """Keep a readable, safe filename preserving allowed extensions without path traversal."""
     base = (filename or "document.pdf").replace("\\", "/").split("/")[-1].strip()
-    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", base).strip("._")
-    if not cleaned:
-        cleaned = "document.pdf"
-    if not cleaned.lower().endswith(".pdf"):
-        cleaned = f"{cleaned}.pdf"
-    return cleaned[:150]
+    stem, ext = os.path.splitext(base)
+    ext_lower = ext.lower()
+    if ext_lower not in ALLOWED_EXTENSIONS:
+        kept_ext = ".pdf"
+        stem = base
+    else:
+        kept_ext = ext
+    clean_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("._")
+    if not clean_stem:
+        clean_stem = "document"
+    max_stem_len = 150 - len(kept_ext)
+    return f"{clean_stem[:max_stem_len]}{kept_ext}"
 
 
 def get_user_retention_settings(client: Client, user_id: str, config: AppConfig) -> dict[str, Any]:
@@ -44,6 +51,38 @@ def get_user_retention_settings(client: Client, user_id: str, config: AppConfig)
     return (inserted.data or [defaults])[0]
 
 
+def upload_file_with_backup(
+    client: Client,
+    config: AppConfig,
+    user_id: str,
+    doc_id: str,
+    version_number: int,
+    original_filename: str,
+    file_bytes: bytes,
+    mime_type: str = "application/pdf",
+    auto_backup: bool = True,
+) -> tuple[str, str, str]:
+    """Upload primary document and a dedicated backup copy to Supabase private Storage."""
+    safe_name = sanitize_filename(original_filename)
+    primary_path = f"{user_id}/{doc_id}/v{version_number}/{safe_name}"
+    backup_path = f"{user_id}/backups/{doc_id}/v{version_number}/{safe_name}"
+    checksum = compute_sha256(file_bytes)
+
+    bucket = client.storage.from_(config.supabase_storage_bucket)
+    file_opts = {"content-type": mime_type or "application/octet-stream", "upsert": "true"}
+
+    try:
+        bucket.upload(path=primary_path, file=file_bytes, file_options=file_opts)
+        if auto_backup:
+            bucket.upload(path=backup_path, file=file_bytes, file_options=file_opts)
+        else:
+            backup_path = primary_path
+    except Exception as exc:
+        raise BackupServiceError(f"Cloud storage upload failed: {exc}") from exc
+
+    return primary_path, backup_path, checksum
+
+
 def upload_pdf_with_backup(
     client: Client,
     config: AppConfig,
@@ -54,25 +93,18 @@ def upload_pdf_with_backup(
     pdf_bytes: bytes,
     auto_backup: bool = True,
 ) -> tuple[str, str, str]:
-    """Upload primary PDF and a dedicated backup copy to Supabase private Storage."""
-    safe_name = sanitize_filename(original_filename)
-    primary_path = f"{user_id}/{doc_id}/v{version_number}/{safe_name}"
-    backup_path = f"{user_id}/backups/{doc_id}/v{version_number}/{safe_name}"
-    checksum = compute_sha256(pdf_bytes)
-
-    bucket = client.storage.from_(config.supabase_storage_bucket)
-    file_opts = {"content-type": "application/pdf", "upsert": "true"}
-
-    try:
-        bucket.upload(path=primary_path, file=pdf_bytes, file_options=file_opts)
-        if auto_backup:
-            bucket.upload(path=backup_path, file=pdf_bytes, file_options=file_opts)
-        else:
-            backup_path = primary_path
-    except Exception as exc:
-        raise BackupServiceError(f"Cloud storage upload failed: {exc}") from exc
-
-    return primary_path, backup_path, checksum
+    """Backwards-compatible wrapper for PDF uploads."""
+    return upload_file_with_backup(
+        client=client,
+        config=config,
+        user_id=user_id,
+        doc_id=doc_id,
+        version_number=version_number,
+        original_filename=original_filename,
+        file_bytes=pdf_bytes,
+        mime_type="application/pdf",
+        auto_backup=auto_backup,
+    )
 
 
 def record_document_version(

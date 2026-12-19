@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from app.config import AppConfig
+from app.services.file_validator import extract_non_pdf_text, get_extension, get_mime_and_label
 from app.services.gemini_service import (
     GeminiServiceError,
     analyze_document,
@@ -35,43 +36,74 @@ def process_document_pipeline(
             {"processing_status": "processing", "processing_error": None}
         ).eq("id", document_id).eq("user_id", user_id).execute()
 
-        extraction = extract_pdf_content(pdf_bytes, max_size_bytes=config.max_upload_size_bytes)
+        ext = get_extension(filename)
+        _, file_label = get_mime_and_label(filename)
 
-        if extraction.ocr_required:
-            ocr_msg = (
-                "Scanned PDF detected (no selectable text found). "
-                "OCR is required before AI categorization, summarization, and text search can run."
-            )
-            update_payload = {
-                "page_count": extraction.page_count,
-                "extracted_text": "",
-                "ocr_required": True,
-                "processing_status": "ocr_required",
-                "processing_error": ocr_msg,
-            }
-            res = (
-                client.table("documents")
-                .update(update_payload)
-                .eq("id", document_id)
-                .eq("user_id", user_id)
-                .execute()
-            )
-            return (res.data or [update_payload])[0]
+        if ext == ".pdf":
+            extraction = extract_pdf_content(pdf_bytes, max_size_bytes=config.max_upload_size_bytes)
+
+            if extraction.ocr_required:
+                ocr_msg = (
+                    "Scanned PDF detected (no selectable text found). "
+                    "OCR is required before AI categorization, summarization, and text search can run."
+                )
+                update_payload = {
+                    "page_count": extraction.page_count,
+                    "extracted_text": "",
+                    "ocr_required": True,
+                    "processing_status": "ocr_required",
+                    "processing_error": ocr_msg,
+                }
+                res = (
+                    client.table("documents")
+                    .update(update_payload)
+                    .eq("id", document_id)
+                    .eq("user_id", user_id)
+                    .execute()
+                )
+                return (res.data or [update_payload])[0]
+
+            extracted_text = extraction.full_text
+            extracted_chunks = extraction.chunks
+            page_count = extraction.page_count
+        else:
+            extracted_text, extracted_chunks, page_count = extract_non_pdf_text(ext, pdf_bytes)
+            if not extracted_text:
+                note = (
+                    f"{file_label} stored in its original format in Supabase Cloud Storage. "
+                    "Ready for viewing, downloading, and offline caching."
+                )
+                update_payload = {
+                    "page_count": page_count,
+                    "extracted_text": "",
+                    "ocr_required": False,
+                    "summary": note,
+                    "processing_status": "completed",
+                    "processing_error": None,
+                }
+                res = (
+                    client.table("documents")
+                    .update(update_payload)
+                    .eq("id", document_id)
+                    .eq("user_id", user_id)
+                    .execute()
+                )
+                return (res.data or [update_payload])[0]
 
         # Save extracted text immediately so full-text search works even if AI is rate-limited
         client.table("documents").update(
             {
-                "page_count": extraction.page_count,
-                "extracted_text": extraction.full_text,
+                "page_count": page_count,
+                "extracted_text": extracted_text,
                 "ocr_required": False,
             }
         ).eq("id", document_id).eq("user_id", user_id).execute()
 
         # Run Gemini categorization + summarization
-        analysis = analyze_document(extraction.full_text, filename, config)
+        analysis = analyze_document(extracted_text, filename, config)
 
         # Generate vector embeddings for all chunks
-        chunk_texts = [chunk.chunk_text for chunk in extraction.chunks]
+        chunk_texts = [chunk.chunk_text for chunk in extracted_chunks]
         embeddings = generate_document_embeddings(chunk_texts, config) if chunk_texts else []
 
         # Replace existing chunks for this document
@@ -89,7 +121,7 @@ def process_document_pipeline(
                     "chunk_text": chunk.chunk_text,
                     "embedding": emb,
                 }
-                for chunk, emb in zip(extraction.chunks, embeddings)
+                for chunk, emb in zip(extracted_chunks, embeddings)
             ]
             # Insert chunks in batches of 50
             for idx in range(0, len(chunk_rows), 50):
