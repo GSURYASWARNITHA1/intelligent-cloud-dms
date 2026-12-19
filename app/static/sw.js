@@ -1,6 +1,6 @@
 /* IC-DMS Service Worker: App Shell Caching ONLY (Never caches private documents or /api/*) */
 
-const CACHE_VERSION = "ic-dms-shell-v2";
+const CACHE_VERSION = "ic-dms-shell-v3";
 const SHELL_ASSETS = [
   "/",
   "/offline",
@@ -10,6 +10,8 @@ const SHELL_ASSETS = [
   "/static/js/auth.js",
   "/static/js/offline-db.js",
   "/static/js/dashboard.js",
+  "/static/vendor/pdfjs/pdf.min.js",
+  "/static/vendor/pdfjs/pdf.worker.min.js",
   "/static/icons/icon.svg",
 ];
 

@@ -501,8 +501,35 @@
           <button type="button" class="btn btn-secondary btn-sm" data-close-modal="modal-pdf-viewer">Close</button>
         </div>
       </div>
-      <div class="modal-body" style="padding: 12px;">
-        <iframe id="pdf-modal-frame" class="pdf-frame" title="Document Viewer"></iframe>
+      <div class="modal-body" style="padding: 12px; display: flex; flex-direction: column; min-height: 0;">
+        <div id="pdfjs-viewer" class="pdfjs-viewer hidden">
+          <div class="pdfjs-toolbar" role="toolbar" aria-label="PDF viewer controls">
+            <div class="pdfjs-toolbar-group">
+              <button type="button" id="pdfjs-prev-btn" class="btn btn-secondary btn-sm" aria-label="Previous page">
+                Prev
+              </button>
+              <span id="pdfjs-page-info" class="pdfjs-status-pill">Page 1 / 1</span>
+              <button type="button" id="pdfjs-next-btn" class="btn btn-secondary btn-sm" aria-label="Next page">
+                Next
+              </button>
+            </div>
+            <div class="pdfjs-toolbar-group">
+              <button type="button" id="pdfjs-zoom-out-btn" class="btn btn-secondary btn-sm" aria-label="Zoom out">
+                −
+              </button>
+              <span id="pdfjs-zoom-info" class="pdfjs-status-pill">100%</span>
+              <button type="button" id="pdfjs-zoom-in-btn" class="btn btn-secondary btn-sm" aria-label="Zoom in">
+                +
+              </button>
+              <button type="button" id="pdfjs-fit-width-btn" class="btn btn-secondary btn-sm">
+                Fit Width
+              </button>
+            </div>
+          </div>
+          <div id="pdfjs-status" class="pdfjs-status hidden" role="status"></div>
+          <div id="pdfjs-pages-container" class="pdfjs-pages" tabindex="0"></div>
+        </div>
+        <iframe id="pdf-modal-frame" class="pdf-frame hidden" title="Document Viewer"></iframe>
         <img id="doc-modal-image" class="offline-image-preview hidden" alt="Document image preview" />
         <pre id="doc-modal-text" class="offline-text-preview hidden"></pre>
         <div id="doc-modal-fallback" class="panel hidden" style="text-align: center; padding: 36px 20px;">
@@ -573,6 +600,7 @@
     window.APP_OFFLINE_QUOTA_BYTES = {{ offline_quota_bytes | tojson }};
     window.APP_ALLOWED_EXTENSIONS = {{ allowed_extensions | tojson }};
   </script>
+  <script src="{{ url_for('static', filename='vendor/pdfjs/pdf.min.js') }}"></script>
   <script src="{{ url_for('static', filename='js/api.js') }}"></script>
   <script src="{{ url_for('static', filename='js/offline-db.js') }}"></script>
   <script src="{{ url_for('static', filename='js/dashboard.js') }}"></script>

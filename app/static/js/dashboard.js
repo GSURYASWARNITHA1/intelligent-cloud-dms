@@ -221,6 +221,7 @@ document.addEventListener("DOMContentLoaded", () => {
         target.classList.add("hidden");
         if (target.id === "modal-pdf-viewer") {
           document.getElementById("pdf-modal-frame").src = "about:blank";
+          destroyActivePdfViewer();
           revokeActiveObjectUrl();
         }
       }
@@ -748,8 +749,230 @@ document.addEventListener("DOMContentLoaded", () => {
     state.pollTimers.set(docId, timer);
   }
 
-  function showBlobInModal({ title, url, mimeType, filename, isOffline }) {
+  // Configure local bundled PDF.js worker (zero external CDN dependency)
+  if (window.pdfjsLib && window.pdfjsLib.GlobalWorkerOptions) {
+    window.pdfjsLib.GlobalWorkerOptions.workerSrc = "/static/vendor/pdfjs/pdf.worker.min.js";
+  }
+
+  const pdfViewerState = {
+    doc: null,
+    scale: 1.0,
+    currentPage: 1,
+    totalPages: 0,
+    renderToken: 0,
+  };
+
+  function setPdfStatus(message, isError = false) {
+    const statusEl = document.getElementById("pdfjs-status");
+    if (!statusEl) return;
+    if (!message) {
+      statusEl.classList.add("hidden");
+      statusEl.textContent = "";
+      statusEl.classList.remove("error");
+      return;
+    }
+    statusEl.textContent = message;
+    statusEl.classList.toggle("error", Boolean(isError));
+    statusEl.classList.remove("hidden");
+  }
+
+  function updatePdfToolbar() {
+    const pageInfo = document.getElementById("pdfjs-page-info");
+    const zoomInfo = document.getElementById("pdfjs-zoom-info");
+    const prevBtn = document.getElementById("pdfjs-prev-btn");
+    const nextBtn = document.getElementById("pdfjs-next-btn");
+    const zoomOutBtn = document.getElementById("pdfjs-zoom-out-btn");
+    const zoomInBtn = document.getElementById("pdfjs-zoom-in-btn");
+
+    const total = pdfViewerState.totalPages || 0;
+    const cur = total ? pdfViewerState.currentPage : 0;
+    if (pageInfo) pageInfo.textContent = total ? `Page ${cur} / ${total}` : "Page —";
+    if (zoomInfo) zoomInfo.textContent = `${Math.round(pdfViewerState.scale * 100)}%`;
+    if (prevBtn) prevBtn.disabled = cur <= 1;
+    if (nextBtn) nextBtn.disabled = !total || cur >= total;
+    if (zoomOutBtn) zoomOutBtn.disabled = !total || pdfViewerState.scale <= 0.5;
+    if (zoomInBtn) zoomInBtn.disabled = !total || pdfViewerState.scale >= 3.0;
+  }
+
+  async function destroyActivePdfViewer() {
+    pdfViewerState.renderToken += 1;
+    const prevDoc = pdfViewerState.doc;
+    pdfViewerState.doc = null;
+    pdfViewerState.totalPages = 0;
+    pdfViewerState.currentPage = 1;
+    const container = document.getElementById("pdfjs-pages-container");
+    if (container) container.innerHTML = "";
+    setPdfStatus("");
+    updatePdfToolbar();
+    if (prevDoc && typeof prevDoc.destroy === "function") {
+      try {
+        await prevDoc.destroy();
+      } catch (_err) {
+        // Ignore cleanup errors
+      }
+    }
+  }
+
+  async function computeFitWidthScale(pdfDoc) {
+    try {
+      const firstPage = await pdfDoc.getPage(1);
+      const viewport = firstPage.getViewport({ scale: 1.0 });
+      const container = document.getElementById("pdfjs-pages-container");
+      const availWidth = Math.max(240, (container?.clientWidth || window.innerWidth - 48) - 24);
+      const rawScale = availWidth / viewport.width;
+      return Math.max(0.5, Math.min(2.2, Number(rawScale.toFixed(2))));
+    } catch (_err) {
+      return 1.0;
+    }
+  }
+
+  async function renderAllPdfPages() {
+    const pdfDoc = pdfViewerState.doc;
+    const container = document.getElementById("pdfjs-pages-container");
+    if (!pdfDoc || !container) return;
+
+    const myToken = ++pdfViewerState.renderToken;
+    container.innerHTML = "";
+    setPdfStatus(`Rendering ${pdfDoc.numPages} page(s)...`);
+    updatePdfToolbar();
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+    try {
+      for (let pageNum = 1; pageNum <= pdfDoc.numPages; pageNum += 1) {
+        if (myToken !== pdfViewerState.renderToken) return;
+        const page = await pdfDoc.getPage(pageNum);
+        if (myToken !== pdfViewerState.renderToken) return;
+
+        const cssViewport = page.getViewport({ scale: pdfViewerState.scale });
+        const renderViewport = page.getViewport({ scale: pdfViewerState.scale * dpr });
+
+        const wrapper = document.createElement("div");
+        wrapper.className = "pdfjs-page-wrapper";
+        wrapper.dataset.pageNumber = String(pageNum);
+        wrapper.style.width = `${Math.floor(cssViewport.width)}px`;
+        wrapper.style.height = `${Math.floor(cssViewport.height)}px`;
+
+        const canvas = document.createElement("canvas");
+        canvas.className = "pdfjs-page-canvas";
+        canvas.width = Math.floor(renderViewport.width);
+        canvas.height = Math.floor(renderViewport.height);
+        canvas.style.width = `${Math.floor(cssViewport.width)}px`;
+        canvas.style.height = `${Math.floor(cssViewport.height)}px`;
+
+        wrapper.appendChild(canvas);
+        container.appendChild(wrapper);
+
+        const ctx = canvas.getContext("2d", { alpha: false });
+        await page.render({ canvasContext: ctx, viewport: renderViewport }).promise;
+      }
+      if (myToken === pdfViewerState.renderToken) {
+        setPdfStatus("");
+        updatePdfToolbar();
+      }
+    } catch (err) {
+      if (myToken === pdfViewerState.renderToken) {
+        setPdfStatus(`Could not render PDF page: ${err.message || err}`, true);
+      }
+    }
+  }
+
+  function scrollToPdfPage(pageNum) {
+    const container = document.getElementById("pdfjs-pages-container");
+    if (!container || !pdfViewerState.totalPages) return;
+    const targetNum = Math.max(1, Math.min(pdfViewerState.totalPages, pageNum));
+    const el = container.querySelector(`[data-page-number="${targetNum}"]`);
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+      pdfViewerState.currentPage = targetNum;
+      updatePdfToolbar();
+    }
+  }
+
+  async function loadPdfIntoCanvasViewer({ pdfBytes, downloadUrl, filename }) {
+    await destroyActivePdfViewer();
+    const viewer = document.getElementById("pdfjs-viewer");
+    const frame = document.getElementById("pdf-modal-frame");
+
+    if (!window.pdfjsLib) {
+      // Fallback only if PDF.js failed to load
+      viewer?.classList.add("hidden");
+      if (frame) {
+        frame.src = downloadUrl;
+        frame.classList.remove("hidden");
+      }
+      return;
+    }
+
+    frame?.classList.add("hidden");
+    viewer?.classList.remove("hidden");
+    setPdfStatus(`Loading "${filename}"...`);
+
+    try {
+      const loadingTask = window.pdfjsLib.getDocument({
+        data: pdfBytes,
+        // Disable font/eval hazards on strict mobile contexts while keeping crisp text
+        isEvalSupported: false,
+      });
+      const pdfDoc = await loadingTask.promise;
+      pdfViewerState.doc = pdfDoc;
+      pdfViewerState.totalPages = pdfDoc.numPages;
+      pdfViewerState.currentPage = 1;
+      pdfViewerState.scale = await computeFitWidthScale(pdfDoc);
+      await renderAllPdfPages();
+    } catch (err) {
+      const message =
+        err && err.name === "PasswordException"
+          ? "This PDF is password-protected and cannot be previewed inline."
+          : `Failed to open PDF inside viewer: ${err.message || err}. You can still use Download Original.`;
+      setPdfStatus(message, true);
+    }
+  }
+
+  // Bind PDF.js Toolbar Controls
+  document.getElementById("pdfjs-prev-btn")?.addEventListener("click", () => {
+    scrollToPdfPage(pdfViewerState.currentPage - 1);
+  });
+  document.getElementById("pdfjs-next-btn")?.addEventListener("click", () => {
+    scrollToPdfPage(pdfViewerState.currentPage + 1);
+  });
+  document.getElementById("pdfjs-zoom-out-btn")?.addEventListener("click", async () => {
+    if (!pdfViewerState.doc) return;
+    pdfViewerState.scale = Math.max(0.5, Number((pdfViewerState.scale - 0.25).toFixed(2)));
+    await renderAllPdfPages();
+  });
+  document.getElementById("pdfjs-zoom-in-btn")?.addEventListener("click", async () => {
+    if (!pdfViewerState.doc) return;
+    pdfViewerState.scale = Math.min(3.0, Number((pdfViewerState.scale + 0.25).toFixed(2)));
+    await renderAllPdfPages();
+  });
+  document.getElementById("pdfjs-fit-width-btn")?.addEventListener("click", async () => {
+    if (!pdfViewerState.doc) return;
+    pdfViewerState.scale = await computeFitWidthScale(pdfViewerState.doc);
+    await renderAllPdfPages();
+  });
+  document.getElementById("pdfjs-pages-container")?.addEventListener("scroll", () => {
+    const container = document.getElementById("pdfjs-pages-container");
+    if (!container || !pdfViewerState.totalPages) return;
+    const wrappers = container.querySelectorAll(".pdfjs-page-wrapper");
+    const containerTop = container.getBoundingClientRect().top + 80;
+    let visiblePage = pdfViewerState.currentPage;
+    for (const w of wrappers) {
+      const rect = w.getBoundingClientRect();
+      if (rect.top <= containerTop && rect.bottom >= containerTop - 40) {
+        visiblePage = Number(w.dataset.pageNumber || visiblePage);
+        break;
+      }
+    }
+    if (visiblePage !== pdfViewerState.currentPage) {
+      pdfViewerState.currentPage = visiblePage;
+      updatePdfToolbar();
+    }
+  });
+
+  function showBlobInModal({ title, url, mimeType, filename, isOffline, blob = null }) {
     const modal = document.getElementById("modal-pdf-viewer");
+    const pdfjsViewer = document.getElementById("pdfjs-viewer");
     const frame = document.getElementById("pdf-modal-frame");
     const img = document.getElementById("doc-modal-image");
     const textPre = document.getElementById("doc-modal-text");
@@ -764,26 +987,61 @@ document.addEventListener("DOMContentLoaded", () => {
     dl.href = isOffline ? url : `${url}?download=1`;
     dl.download = filename || "document";
 
+    pdfjsViewer?.classList.add("hidden");
     frame.classList.add("hidden");
     img.classList.add("hidden");
     textPre.classList.add("hidden");
     fallback.classList.add("hidden");
     frame.src = "about:blank";
+    destroyActivePdfViewer();
+
+    modal.classList.remove("hidden");
 
     const mime = String(mimeType || "").toLowerCase();
     const ext = (filename || "").toLowerCase();
 
     if (mime === "application/pdf" || ext.endsWith(".pdf")) {
-      frame.src = url;
-      frame.classList.remove("hidden");
+      if (blob instanceof Blob) {
+        blob
+          .arrayBuffer()
+          .then((buf) =>
+            loadPdfIntoCanvasViewer({
+              pdfBytes: new Uint8Array(buf),
+              downloadUrl: url,
+              filename,
+            })
+          )
+          .catch((err) => {
+            pdfjsViewer?.classList.remove("hidden");
+            setPdfStatus(`Unable to read cached PDF data: ${err.message || err}`, true);
+          });
+      } else {
+        pdfjsViewer?.classList.remove("hidden");
+        setPdfStatus(`Downloading "${filename}" for preview...`);
+        fetch(url, { credentials: "same-origin", cache: "no-store" })
+          .then((r) => {
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            return r.arrayBuffer();
+          })
+          .then((buf) =>
+            loadPdfIntoCanvasViewer({
+              pdfBytes: new Uint8Array(buf),
+              downloadUrl: url,
+              filename,
+            })
+          )
+          .catch((err) => {
+            setPdfStatus(`Could not load PDF: ${err.message || err}`, true);
+          });
+      }
     } else if (mime.startsWith("image/") || /\.(jpg|jpeg|png)$/.test(ext)) {
       img.src = url;
       img.classList.remove("hidden");
     } else if (mime.startsWith("text/") || ext.endsWith(".txt")) {
       textPre.textContent = "Loading text preview...";
       textPre.classList.remove("hidden");
-      fetch(url, { credentials: "same-origin" })
-        .then((r) => r.text())
+      const textPromise = blob instanceof Blob ? blob.text() : fetch(url, { credentials: "same-origin" }).then((r) => r.text());
+      textPromise
         .then((txt) => {
           textPre.textContent = txt;
         })
@@ -802,8 +1060,6 @@ document.addEventListener("DOMContentLoaded", () => {
           )}). Click below to download it.`;
       fallback.classList.remove("hidden");
     }
-
-    modal.classList.remove("hidden");
   }
 
   // Modals: Multi-Format Document Viewer, AI Summary, Versions
@@ -959,6 +1215,7 @@ document.addEventListener("DOMContentLoaded", () => {
         mimeType: record.mime_type || record.blob.type,
         filename: record.filename,
         isOffline: true,
+        blob: record.blob,
       });
     } catch (err) {
       showToast(err.message, "error");
