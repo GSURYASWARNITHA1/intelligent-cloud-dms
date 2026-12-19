@@ -10,7 +10,7 @@ The Intelligent Cloud Document Management System addresses this problem by combi
 Users can upload documents, automatically categorize them, generate summaries, search document contents, and access their files through an authenticated application.
 
 ## LIVE DEMO:
- https://intelligent-cloud-dms.onrender.com
+https://intelligent-cloud-dms.onrender.com/
  
 ## Key Features
 
